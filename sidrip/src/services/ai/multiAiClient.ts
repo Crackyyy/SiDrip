@@ -143,10 +143,20 @@ export class MultiAiClient {
 
       const parsed = parseJson(rawText);
       const summary = stripMarkdownStars(parsed?.summary ? String(parsed.summary) : rawText);
-      const carbs = expectCarbs && Number.isFinite(Number(parsed?.carbsGrams)) ? Number(Number(parsed?.carbsGrams).toFixed(1)) : undefined;
+      const toNum = (v: unknown): number => {
+        if (typeof v === 'number') return Number.isFinite(v) ? v : NaN;
+        if (typeof v === 'string' && v.trim()) {
+          const n = Number(v.trim().replace(',', '.'));
+          return Number.isFinite(n) ? n : NaN;
+        }
+        return NaN;
+      };
+      const rawCarbs = toNum(parsed?.carbsGrams);
+      const rawXe = toNum(parsed?.xeEstimate);
+      const carbs = expectCarbs && Number.isFinite(rawCarbs) && rawCarbs >= 0 ? Number(rawCarbs.toFixed(1)) : undefined;
       const xe =
-        expectCarbs && Number.isFinite(Number(parsed?.xeEstimate))
-          ? Number(Number(parsed?.xeEstimate).toFixed(1))
+        expectCarbs && Number.isFinite(rawXe) && rawXe >= 0
+          ? Number(rawXe.toFixed(1))
           : carbs !== undefined
             ? Number((carbs / Math.max(1, gramsPerXe)).toFixed(1))
             : undefined;

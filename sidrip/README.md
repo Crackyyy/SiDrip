@@ -27,3 +27,6 @@ EAS_NO_VCS=1 npx eas-cli build -p android --profile preview
 2. Откройте https://expo.dev → выберите проект → подключите репозиторий GitHub.
 3. Нажмите **Build → Android → preview** (вы получите ссылку на скачивание `.apk`).
    Либо добавьте секрет `EXPO_TOKEN` в настройках репозитория и запустите Actions → **Build Android APK (EAS)**.
+
+## Бесплатная сборка APK без лимитов Expo (GitHub Actions + Gradle)
+Скопируйте `sidrip/.github/workflows/local-android-apk.yml` в `.github/workflows/local-android-apk.yml` в корне репозитория, сделайте `git push`, затем откройте вкладку **Actions → Build Android APK (Free Gradle) → Run workflow**. Готовый `.apk` появится в **Artifacts** (`sidrip-android-apk`).

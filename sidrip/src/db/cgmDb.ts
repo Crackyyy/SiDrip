@@ -128,9 +128,12 @@ function parseJsonToPoints(rawText: string): CgmPoint[] {
     const mgdlRaw = item.sgv ?? item.mgdl ?? item.calculated_value ?? item.value;
     let mmol = NaN;
     if (typeof mmolRaw === 'number' && Number.isFinite(mmolRaw)) mmol = mmolRaw;
-    else if (typeof mgdlRaw === 'number' && Number.isFinite(mgdlRaw)) mmol = mgdlRaw > 35 ? mgdlRaw / MGDL_TO_MMOL : mgdlRaw;
+    else if (typeof mmolRaw === 'string' && mmolRaw.trim()) {
+      const n = Number(mmolRaw.trim().replace(',', '.'));
+      if (Number.isFinite(n)) mmol = n;
+    } else if (typeof mgdlRaw === 'number' && Number.isFinite(mgdlRaw)) mmol = mgdlRaw > 35 ? mgdlRaw / MGDL_TO_MMOL : mgdlRaw;
     else if (typeof mgdlRaw === 'string' && mgdlRaw.trim()) {
-      const n = Number(mgdlRaw);
+      const n = Number(mgdlRaw.trim().replace(',', '.'));
       if (Number.isFinite(n)) mmol = n > 35 ? n / MGDL_TO_MMOL : n;
     }
     if (Number.isFinite(ts) && ts > 0 && Number.isFinite(mmol) && mmol > 0 && mmol <= 35) {

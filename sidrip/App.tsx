@@ -3,6 +3,7 @@ import {
   ActivityIndicator,
   AppState,
   AppStateStatus,
+  LayoutChangeEvent,
   Platform,
   Pressable,
   SafeAreaView,
@@ -18,7 +19,6 @@ import { StatusBar as ExpoStatusBar } from 'expo-status-bar';
 import * as DocumentPicker from 'expo-document-picker';
 import * as ImagePicker from 'expo-image-picker';
 import {
-  CgmPoint,
   InsulinEntry,
   MealForecastEntry,
   addInsulinEntry,
@@ -49,8 +49,96 @@ import { ClarificationTurn, ModelResponseCard, MultiAiClient } from './src/servi
 
 type Tab = 'home' | 'history' | 'ai' | 'settings';
 
-const CHART_H = 170;
+const FONT_SANS = Platform.select({ android: 'sans-serif', ios: 'System', default: undefined });
+const FONT_MEDIUM = Platform.select({ android: 'sans-serif-medium', ios: 'System', default: undefined });
+const FONT_MONO = Platform.select({ android: 'monospace', ios: 'Menlo', default: 'monospace' });
+
+const CHART_H = 188;
+const AGP_H = 136;
+const Y_AXIS_W = 34;
+const WINDOWS: Array<{ hours: number; label: string }> = [
+  { hours: 3, label: '3ч' },
+  { hours: 6, label: '6ч' },
+  { hours: 12, label: '12ч' },
+  { hours: 24, label: '24ч' },
+  { hours: 0, label: 'Все' },
+];
+
 const aiClient = new MultiAiClient(28_000);
+
+function quantile(sorted: number[], p: number): number {
+  if (!sorted.length) return 0;
+  if (sorted.length === 1) return sorted[0];
+  const idx = (sorted.length - 1) * p;
+  const lo = Math.floor(idx);
+  const hi = Math.ceil(idx);
+  if (lo === hi) return sorted[lo];
+  return sorted[lo] + (sorted[hi] - sorted[lo]) * (idx - lo);
+}
+
+function fmtTime(ts: number): string {
+  const d = new Date(ts);
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+
+function formatElapsed(ts: number | null, nowTs: number): string {
+  if (!ts) return 'нет замеров';
+  const diffMin = Math.max(0, Math.floor((nowTs - ts) / 60000));
+  if (diffMin === 0) return 'только что';
+  if (diffMin < 60) return `${diffMin} мин назад`;
+  const h = Math.floor(diffMin / 60);
+  const m = diffMin % 60;
+  return `${h} ч ${m} мин назад`;
+}
+
+function downsample<T>(items: T[], maxItems: number): T[] {
+  if (items.length <= maxItems) return items;
+  const step = (items.length - 1) / (maxItems - 1);
+  const out: T[] = [];
+  for (let i = 0; i < maxItems; i++) {
+    out.push(items[Math.round(i * step)]);
+  }
+  return out;
+}
+
+interface LineSeg {
+  key: string;
+  left: number;
+  top: number;
+  width: number;
+  angle: number;
+  color: string;
+  thickness: number;
+  opacity?: number;
+}
+
+function makeSegment(
+  key: string,
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  color: string,
+  thickness: number,
+  opacity = 1
+): LineSeg | null {
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const len = Math.sqrt(dx * dx + dy * dy);
+  if (!Number.isFinite(len) || len < 0.5) return null;
+  const cx = (x1 + x2) / 2;
+  const cy = (y1 + y2) / 2;
+  return {
+    key,
+    left: cx - len / 2,
+    top: cy - thickness / 2,
+    width: len,
+    angle: Math.atan2(dy, dx),
+    color,
+    thickness,
+    opacity,
+  };
+}
 
 export default function App() {
   const [tab, setTab] = useState<Tab>('home');
@@ -60,6 +148,13 @@ export default function App() {
   const [mealEntries, setMealEntries] = useState<MealForecastEntry[]>([]);
   const [showInsulin, setShowInsulin] = useState(false);
   const [showMeal, setShowMeal] = useState(false);
+  const [showManual, setShowManual] = useState(false);
+  const [windowHours, setWindowHours] = useState<number>(6);
+  const [showForecast, setShowForecast] = useState<boolean>(true);
+  const [chartFullScale, setChartFullScale] = useState<boolean>(false);
+  const [plotWidth, setPlotWidth] = useState<number>(280);
+  const [agpPlotWidth, setAgpPlotWidth] = useState<number>(280);
+
   const [insulinInput, setInsulinInput] = useState('4.0');
   const [insulinAgoMin, setInsulinAgoMin] = useState(0);
   const [insulinNote, setInsulinNote] = useState('');
@@ -81,6 +176,7 @@ export default function App() {
   const [refreshing, setRefreshing] = useState(false);
   const [bgPaused, setBgPaused] = useState(false);
   const [manualInput, setManualInput] = useState('');
+  const [manualFeedback, setManualFeedback] = useState<string | null>(null);
   const [importMsg, setImportMsg] = useState<string | null>(null);
   const [mealComment, setMealComment] = useState('');
   const [eatenAgoMin, setEatenAgoMin] = useState(0);
@@ -98,6 +194,7 @@ export default function App() {
   const [openFaq, setOpenFaq] = useState<number | null>(0);
   const [xdripTestBusy, setXdripTestBusy] = useState(false);
   const [xdripTestResult, setXdripTestResult] = useState<{ ok: boolean; text: string } | null>(null);
+  const [lastSyncOkTs, setLastSyncOkTs] = useState<number | null>(null);
 
   const inFlightRef = useRef(false);
   const abortRef = useRef<AbortController | null>(null);
@@ -139,6 +236,7 @@ export default function App() {
     try {
       const next = await syncXdripSnapshot(settings.xdripUrl, 24, ctrl.signal);
       setSnap(next);
+      if (!next.offlineFallback) setLastSyncOkTs(Date.now());
     } finally {
       inFlightRef.current = false;
       abortRef.current = null;
@@ -153,6 +251,7 @@ export default function App() {
       const next = await syncXdripSnapshot(settings.xdripUrl, 24);
       setSnap(next);
       if (!next.offlineFallback) {
+        setLastSyncOkTs(Date.now());
         const lastText = next.currentMmol !== null ? `${next.currentMmol.toFixed(1)} ммоль/л` : 'нет значений';
         setXdripTestResult({
           ok: true,
@@ -194,6 +293,12 @@ export default function App() {
     return () => clearInterval(id);
   }, [hypoTimerEndTs]);
 
+  useEffect(() => {
+    if (hypoTimerEndTs !== null && nowTs >= hypoTimerEndTs) {
+      setHypoTimerEndTs(null);
+    }
+  }, [hypoTimerEndTs, nowTs]);
+
   const forecast = useMemo(
     () =>
       computeGlucoseForecast(
@@ -229,7 +334,7 @@ export default function App() {
         belowPct: 0,
         hypoEpisodes: 0,
         daysSpan: 0,
-        agpBlocks: [] as Array<{ label: string; count: number; median: number }>,
+        agpBlocks: [] as Array<{ label: string; count: number; p10: number; p25: number; p50: number; p75: number; p90: number; median: number }>,
         peakBlock: null as { label: string; count: number; median: number } | null,
         lowBlock: null as { label: string; count: number; median: number } | null,
       };
@@ -280,11 +385,14 @@ export default function App() {
 
     const agpBlocks = buckets.map((vals, i) => {
       const label = `${String(i * 2).padStart(2, '0')}ч`;
-      if (!vals.length) return { label, count: 0, median: 0 };
+      if (!vals.length) return { label, count: 0, p10: 0, p25: 0, p50: 0, p75: 0, p90: 0, median: 0 };
       const sorted = [...vals].sort((a, b) => a - b);
-      const mid = Math.floor(sorted.length / 2);
-      const median = sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
-      return { label, count: sorted.length, median: Number(median.toFixed(1)) };
+      const p10 = Number(quantile(sorted, 0.1).toFixed(1));
+      const p25 = Number(quantile(sorted, 0.25).toFixed(1));
+      const p50 = Number(quantile(sorted, 0.5).toFixed(1));
+      const p75 = Number(quantile(sorted, 0.75).toFixed(1));
+      const p90 = Number(quantile(sorted, 0.9).toFixed(1));
+      return { label, count: sorted.length, p10, p25, p50, p75, p90, median: p50 };
     });
 
     const nonEmpty = agpBlocks.filter((b) => b.count > 0);
@@ -331,6 +439,19 @@ export default function App() {
     forecast.minutesToLow !== null ||
     hypoTimerEndTs !== null;
 
+  const statusInfo = useMemo(() => {
+    if (snap.currentMmol == null) {
+      return { glyph: '—', label: 'Нет данных', color: '#94A3B8', numberColor: '#E2E8F0' };
+    }
+    if (snap.currentMmol < settings.targetMinMmol) {
+      return { glyph: '↓', label: 'Ниже целевого коридора', color: '#F87171', numberColor: '#F87171' };
+    }
+    if (snap.currentMmol > settings.targetMaxMmol) {
+      return { glyph: '↑', label: 'Выше целевого коридора', color: '#FBBF24', numberColor: '#FBBF24' };
+    }
+    return { glyph: '✓', label: 'В целевом коридоре', color: '#34D399', numberColor: '#F8FAFC' };
+  }, [snap.currentMmol, settings.targetMinMmol, settings.targetMaxMmol]);
+
   const buildReportText = useCallback(() => {
     if (!clinicalStats.count) return 'SiDrip — данных CGM пока нет.';
     const sorted = [...snap.history].sort((a, b) => a.ts - b.ts);
@@ -342,7 +463,9 @@ export default function App() {
       `GMI (оценка HbA1c): ${clinicalStats.gmi.toFixed(1)}% · CV: ${clinicalStats.cv.toFixed(1)}% (цель ≤36%)`,
       `ATTD (цель ${settings.targetMinMmol.toFixed(1)}–${settings.targetMaxMmol.toFixed(1)}):`,
       `  • <3.0: ${clinicalStats.veryLowPct}% (цель <1%)`,
-      `  • 3.0–${(settings.targetMinMmol - 0.1).toFixed(1)}: ${clinicalStats.lowPct}% (всего низких: ${clinicalStats.belowPct}%, цель <4%)`,
+      settings.targetMinMmol > 3.0
+        ? `  • 3.0–${(settings.targetMinMmol - 0.1).toFixed(1)}: ${clinicalStats.lowPct}% (всего низких: ${clinicalStats.belowPct}%, цель <4%)`
+        : `  • <${settings.targetMinMmol.toFixed(1)}: ${clinicalStats.belowPct}% (цель <4%)`,
       `  • Норма (TIR): ${clinicalStats.inRangePct}% (цель ≥70%)`,
       `  • ${(settings.targetMaxMmol + 0.1).toFixed(1)}–13.9: ${clinicalStats.highPct}% (цель <25%)`,
       `  • >13.9: ${clinicalStats.veryHighPct}% (цель <5%)`,
@@ -359,7 +482,17 @@ export default function App() {
       if (pick.canceled || !pick.assets?.[0]?.uri) return;
       const res = await importXdripExportFile(pick.assets[0].uri);
       const history = await getCgmHistory(24);
-      setSnap((prev) => ({ ...prev, history, currentMmol: history[history.length - 1]?.mmol ?? prev.currentMmol }));
+      const last = history[history.length - 1] ?? null;
+      const prevPt = history.length > 1 ? history[history.length - 2] : null;
+      setSnap((prev) => ({
+        ...prev,
+        history,
+        currentMmol: last?.mmol ?? prev.currentMmol,
+        deltaMmol: last && prevPt ? Number((last.mmol - prevPt.mmol).toFixed(1)) : prev.deltaMmol,
+        direction: last?.direction ?? prev.direction,
+        lastTs: last?.ts ?? prev.lastTs,
+        source: last?.source ?? prev.source,
+      }));
       setImportMsg(`Импортировано записей: ${res.imported} (${res.mode})`);
     } catch (err) {
       setImportMsg(err instanceof Error ? err.message : 'Ошибка импорта');
@@ -368,12 +501,26 @@ export default function App() {
 
   const handleAddManual = async () => {
     const v = Number(manualInput.replace(',', '.'));
-    if (!Number.isFinite(v) || v < 0.1 || v > 30) return;
+    if (!Number.isFinite(v) || v < 0.1 || v > 30) {
+      setManualFeedback('Введите значение от 0.1 до 30.0 ммоль/л.');
+      return;
+    }
     await upsertCgmPoints([{ ts: Date.now(), mmol: v, direction: 'Flat', source: 'manual' }]);
     const history = await getCgmHistory(24);
     const last = history[history.length - 1] ?? null;
+    const prevPt = history.length > 1 ? history[history.length - 2] : null;
     setManualInput('');
-    setSnap((prev) => ({ ...prev, history, currentMmol: last?.mmol ?? v, lastTs: last?.ts ?? Date.now(), source: 'manual' }));
+    setManualFeedback(`Замер ${v.toFixed(1)} ммоль/л сохранён.`);
+    setSnap((prev) => ({
+      ...prev,
+      history,
+      currentMmol: last?.mmol ?? v,
+      deltaMmol: last && prevPt ? Number((last.mmol - prevPt.mmol).toFixed(1)) : null,
+      direction: last?.direction ?? 'Flat',
+      lastTs: last?.ts ?? Date.now(),
+      source: 'manual',
+    }));
+    setTimeout(() => setManualFeedback(null), 3500);
   };
 
   const handleAddInsulin = async () => {
@@ -394,7 +541,7 @@ export default function App() {
   const handleAddMealForecast = async () => {
     const raw = Number(mealRiseInput.replace(',', '.'));
     if (!Number.isFinite(raw) || raw <= 0 || raw > 30) return;
-    const base = snap.currentMmol ?? 0;
+    const base = snap.currentMmol ?? 6.0;
     const delta = mealMode === 'target' ? raw - base : raw;
     if (delta < 0.3) return;
     await addMealForecast(delta, mealDurMin, mealNote || 'Еда (вручную)', 'manual', mealAgoMin);
@@ -559,38 +706,269 @@ export default function App() {
     }
   };
 
-  const chartPoints = useMemo(() => {
-    const hist: CgmPoint[] = snap.history.slice(-30);
-    const pred = forecast.points;
-    const allVals = [
-      ...hist.map((p) => p.mmol),
-      ...pred.map((p) => p.mmol),
-      ...pred.map((p) => p.baselineMmol),
-      settings.targetMinMmol,
-      settings.targetMaxMmol,
+  const onPlotLayout = useCallback((e: LayoutChangeEvent) => {
+    const w = Math.round(e.nativeEvent.layout.width);
+    if (w > 40) setPlotWidth(w);
+  }, []);
+
+  const onAgpLayout = useCallback((e: LayoutChangeEvent) => {
+    const w = Math.round(e.nativeEvent.layout.width);
+    if (w > 40) setAgpPlotWidth(w);
+  }, []);
+
+  // Build full line-segment glucose chart matching Web Preview
+  const chartModel = useMemo(() => {
+    const sorted = [...snap.history].sort((a, b) => a.ts - b.ts);
+    const padTop = 10;
+    const padBottom = 10;
+    const innerH = CHART_H - padTop - padBottom;
+
+    if (!sorted.length) {
+      return {
+        empty: true,
+        yTicks: [3.9, 10.0],
+        toY: (v: number) => padTop + innerH * (1 - (v - 2) / 14),
+        minTs: 0,
+        maxTs: 1,
+        nowX: plotWidth * 0.72,
+        histSegments: [] as LineSeg[],
+        baseSegments: [] as LineSeg[],
+        predSegments: [] as LineSeg[],
+        coneBars: [] as Array<{ key: string; left: number; width: number; top: number; height: number }>,
+        markers: [] as Array<{ key: string; x: number; color: string; label: string }>,
+        lastPoint: null as { x: number; y: number; color: string } | null,
+        sparseDots: [] as Array<{ key: string; x: number; y: number }>,
+        xLabels: [] as Array<{ key: string; left: number; text: string; muted?: boolean }>,
+        predColor: '#38BDF8',
+        coneColor: 'rgba(56, 189, 248, 0.16)',
+      };
+    }
+
+    const last = sorted[sorted.length - 1];
+    const filteredRaw = windowHours > 0
+      ? sorted.filter((p) => last.ts - p.ts <= windowHours * 3600 * 1000)
+      : sorted;
+    const histFull = filteredRaw.length >= 2 ? filteredRaw : sorted.slice(-Math.min(20, sorted.length));
+    const hist = downsample(histFull, 85);
+    const pred = showForecast && forecast.hasEnoughData ? forecast.points : [];
+    const lastPred = pred[pred.length - 1] ?? null;
+
+    const minTs = hist[0].ts;
+    const maxTs = lastPred ? lastPred.ts : last.ts + (showForecast ? 60 * 60000 : 5 * 60000);
+    const spanTs = Math.max(10 * 60000, maxTs - minTs);
+
+    const toX = (ts: number) => Math.max(0, Math.min(plotWidth, ((ts - minTs) / spanTs) * plotWidth));
+
+    let minY = 0.1;
+    let maxY = 30.0;
+    let yTicks = [30, 20, 10, 3.9, 0.1];
+    if (!chartFullScale) {
+      const vals = [
+        ...hist.map((p) => p.mmol),
+        ...pred.map((p) => p.lowMmol),
+        ...pred.map((p) => p.highMmol),
+        ...pred.map((p) => p.baselineMmol),
+        settings.targetMinMmol,
+        settings.targetMaxMmol,
+      ];
+      minY = Math.max(0.1, Math.floor((Math.min(...vals) - 0.8) * 2) / 2);
+      maxY = Math.min(30, Math.ceil((Math.max(...vals) + 0.9) * 2) / 2);
+      if (maxY - minY < 4) maxY = Math.min(30, minY + 4);
+      const step = (maxY - minY) / 4;
+      yTicks = [maxY, maxY - step, maxY - step * 2, maxY - step * 3, minY].map((v) => Math.round(v * 10) / 10);
+    }
+    const spanY = Math.max(1, maxY - minY);
+    const toY = (v: number) => {
+      const clamped = Math.max(minY, Math.min(maxY, v));
+      return padTop + innerH * (1 - (clamped - minY) / spanY);
+    };
+
+    const histSegments: LineSeg[] = [];
+    for (let i = 1; i < hist.length; i++) {
+      const a = hist[i - 1];
+      const b = hist[i];
+      if (b.ts - a.ts > 25 * 60000) continue;
+      const seg = makeSegment(`hs-${i}`, toX(a.ts), toY(a.mmol), toX(b.ts), toY(b.mmol), '#38BDF8', 2.2, 1);
+      if (seg) histSegments.push(seg);
+    }
+
+    const predColor = forecast.minutesToLow !== null
+      ? '#F87171'
+      : forecast.minutesToHigh !== null
+        ? '#FBBF24'
+        : '#38BDF8';
+    const coneColor = forecast.minutesToLow !== null
+      ? 'rgba(248, 113, 113, 0.16)'
+      : forecast.minutesToHigh !== null
+        ? 'rgba(251, 191, 36, 0.15)'
+        : 'rgba(56, 189, 248, 0.15)';
+
+    const baseSegments: LineSeg[] = [];
+    const predSegments: LineSeg[] = [];
+    const coneBars: Array<{ key: string; left: number; width: number; top: number; height: number }> = [];
+
+    if (pred.length > 0) {
+      const anchorX = toX(last.ts);
+      const anchorY = toY(last.mmol);
+      let prevX = anchorX;
+      let prevY = anchorY;
+      let prevBaseY = anchorY;
+      const hasDiversion = pred.some((p) => Math.abs(p.baselineMmol - p.mmol) >= 0.25);
+
+      for (let i = 0; i < pred.length; i++) {
+        const p = pred[i];
+        const px = toX(p.ts);
+        const py = toY(p.mmol);
+        const by = toY(p.baselineMmol);
+        const seg = makeSegment(`ps-${i}`, prevX, prevY, px, py, predColor, 2.2, 0.92);
+        if (seg) predSegments.push(seg);
+        if (hasDiversion) {
+          const bSeg = makeSegment(`bs-${i}`, prevX, prevBaseY, px, by, '#64748B', 1.2, 0.65);
+          if (bSeg) baseSegments.push(bSeg);
+        }
+        const hiY = toY(p.highMmol);
+        const loY = toY(p.lowMmol);
+        const barW = Math.max(3, px - prevX + 1);
+        coneBars.push({
+          key: `cb-${i}`,
+          left: prevX,
+          width: barW,
+          top: Math.min(hiY, loY),
+          height: Math.max(2, Math.abs(loY - hiY)),
+        });
+        prevX = px;
+        prevY = py;
+        prevBaseY = by;
+      }
+    }
+
+    const markers: Array<{ key: string; x: number; color: string; label: string }> = [];
+    for (const ins of insulinEntries) {
+      if (ins.ts >= minTs && ins.ts <= maxTs) {
+        markers.push({ key: `ins-${ins.id}`, x: toX(ins.ts), color: '#A78BFA', label: `${ins.units.toFixed(1)}ЕД` });
+      }
+    }
+    for (const m of mealEntries) {
+      if (m.ts >= minTs && m.ts <= maxTs) {
+        markers.push({ key: `meal-${m.id}`, x: toX(m.ts), color: '#FBBF24', label: `+${m.riseMmol.toFixed(0)}` });
+      }
+    }
+
+    const lastColor = last.mmol < settings.targetMinMmol ? '#F87171' : last.mmol > settings.targetMaxMmol ? '#FBBF24' : '#34D399';
+    const lastPoint = { x: toX(last.ts), y: toY(last.mmol), color: lastColor };
+    const sparseDots = hist.length <= 24
+      ? hist.slice(0, -1).map((p, i) => ({ key: `sd-${i}`, x: toX(p.ts), y: toY(p.mmol) }))
+      : [];
+
+    const nowX = toX(last.ts);
+    const xLabels: Array<{ key: string; left: number; text: string; muted?: boolean }> = [
+      { key: 'start', left: 0, text: fmtTime(minTs) },
     ];
-    const minY = Math.max(0.1, Math.min(...allVals) - 0.8);
-    const maxY = Math.min(30, Math.max(...allVals) + 1.0);
-    const span = Math.max(1, maxY - minY);
-    const toBottom = (v: number) => Math.max(4, Math.min(CHART_H - 10, ((v - minY) / span) * (CHART_H - 14)));
-    return { hist, pred, minY, maxY, toBottom };
-  }, [snap.history, forecast.points, settings.targetMinMmol, settings.targetMaxMmol]);
+    if (nowX > 52 && nowX < plotWidth - 54) {
+      xLabels.push({ key: 'now', left: Math.max(0, Math.min(plotWidth - 38, nowX - 19)), text: fmtTime(last.ts) });
+    }
+    if (pred.length > 0 && lastPred) {
+      const endOffset = lastPred.offsetMin;
+      xLabels.push({ key: 'end', left: Math.max(0, plotWidth - 40), text: `+${endOffset}м`, muted: true });
+    } else {
+      xLabels.push({ key: 'end', left: Math.max(0, plotWidth - 38), text: fmtTime(last.ts) });
+    }
+
+    return {
+      empty: false,
+      yTicks,
+      toY,
+      minTs,
+      maxTs,
+      nowX,
+      histSegments,
+      baseSegments,
+      predSegments,
+      coneBars,
+      markers,
+      lastPoint,
+      sparseDots,
+      xLabels,
+      predColor,
+      coneColor,
+    };
+  }, [snap.history, forecast, insulinEntries, mealEntries, settings.targetMinMmol, settings.targetMaxMmol, windowHours, showForecast, chartFullScale, plotWidth]);
+
+  // Build AGP percentile band chart geometry
+  const agpModel = useMemo(() => {
+    const blocks = clinicalStats.agpBlocks;
+    const nonEmpty = blocks.filter((b) => b.count > 0);
+    const padTop = 8;
+    const padBottom = 8;
+    const innerH = AGP_H - padTop - padBottom;
+    if (!nonEmpty.length) {
+      return { minY: 2, maxY: 14, yTicks: [14, 10, 3.9, 2], toY: (v: number) => padTop + innerH * (1 - (v - 2) / 12), medianSegs: [] as LineSeg[], colW: 20 };
+    }
+    const vals = [...nonEmpty.map((b) => b.p10), ...nonEmpty.map((b) => b.p90), settings.targetMinMmol, settings.targetMaxMmol];
+    const minY = Math.max(1.0, Math.floor(Math.min(...vals) - 0.8));
+    const maxY = Math.min(24.0, Math.ceil(Math.max(...vals) + 1.0));
+    const spanY = Math.max(4, maxY - minY);
+    const toY = (v: number) => {
+      const clamped = Math.max(minY, Math.min(maxY, v));
+      return padTop + innerH * (1 - (clamped - minY) / spanY);
+    };
+    const yTicks = [maxY, Math.round(((maxY + minY) / 2) * 10) / 10, minY];
+    const colW = agpPlotWidth / 12;
+    const medianSegs: LineSeg[] = [];
+    for (let i = 1; i < blocks.length; i++) {
+      const a = blocks[i - 1];
+      const b = blocks[i];
+      if (!a.count || !b.count) continue;
+      const seg = makeSegment(
+        `agpm-${i}`,
+        (i - 0.5) * colW,
+        toY(a.p50),
+        (i + 0.5) * colW,
+        toY(b.p50),
+        '#38BDF8',
+        2.2,
+        1
+      );
+      if (seg) medianSegs.push(seg);
+    }
+    return { minY, maxY, yTicks, toY, medianSegs, colW };
+  }, [clinicalStats.agpBlocks, settings.targetMinMmol, settings.targetMaxMmol, agpPlotWidth]);
+
+  const forecastBannerStyle =
+    forecast.minutesToLow !== null
+      ? styles.forecastBannerLow
+      : forecast.minutesToHigh !== null
+        ? styles.forecastBannerHigh
+        : styles.forecastBannerNeutral;
+  const forecastBannerTextColor =
+    forecast.minutesToLow !== null
+      ? '#FECACA'
+      : forecast.minutesToHigh !== null
+        ? '#FDE68A'
+        : '#CBD5E1';
 
   return (
     <SafeAreaView style={styles.safe}>
       <ExpoStatusBar style="light" />
-      <ScrollView contentContainerStyle={styles.container}>
-        <View style={styles.header}>
-          <Text style={styles.brand}>SiDrip · Дневник CGM</Text>
-          <Text style={styles.badge}>{bgPaused ? 'Пауза (фон)' : `${settings.pollIntervalSec}с`}</Text>
+      <View style={styles.topBar}>
+        <View style={styles.topBrandWrap}>
+          <View style={styles.brandDot} />
+          <Text style={styles.brand}>SiDrip</Text>
+          <Text style={styles.brandSub}>Дневник CGM</Text>
         </View>
+        <View style={styles.statusChip}>
+          <View style={[styles.statusDot, { backgroundColor: bgPaused ? '#94A3B8' : snap.error ? '#F87171' : '#34D399' }]} />
+          <Text style={styles.statusChipText}>{bgPaused ? 'Пауза' : `${settings.pollIntervalSec}с`}</Text>
+        </View>
+      </View>
 
+      <ScrollView contentContainerStyle={styles.container} showsVerticalScrollIndicator={false}>
         {tab === 'home' && (
           <>
             {isStaleReading && (
               <View style={styles.staleBanner}>
                 <Text style={styles.staleText}>
-                  Нет свежих данных сенсора ({readingAgeMin} мин назад). Проверьте xDrip+ или связь с датчиком.
+                  Последний замер CGM устарел ({readingAgeMin} мин назад). Проверьте связь с xDrip+ или измерьте глюкометром.
                 </Text>
               </View>
             )}
@@ -604,7 +982,7 @@ export default function App() {
                       ? `Правило 15 · Риск снижения через ~${forecast.minutesToLow} мин`
                       : 'Правило 15 · Таймер перепроверки'}
                 </Text>
-                <Text style={styles.muted}>
+                <Text style={styles.rule15Desc}>
                   При подтверждённой гипогликемии обычно принимают ~15 г быстрых углеводов и перепроверяют глюкозу глюкометром через 15 мин. Ориентир самоконтроля, не назначение врача.
                 </Text>
                 {hypoTimerEndTs !== null ? (
@@ -616,52 +994,135 @@ export default function App() {
                           : 'Время перепроверить глюкозу!'}
                       </Text>
                     </View>
-                    <Pressable style={styles.btnDark} onPress={() => setHypoTimerEndTs(null)}>
-                      <Text style={styles.btnText}>Сброс</Text>
+                    <Pressable style={styles.btnOutline} onPress={() => setHypoTimerEndTs(null)}>
+                      <Text style={styles.btnOutlineText}>Сброс</Text>
                     </Pressable>
                   </View>
                 ) : (
                   <Pressable style={styles.btnRule15} onPress={() => void handleRule15Rescue()}>
-                    <Text style={styles.btnText}>Съел(а) ~15 г угл. (таймер 15м)</Text>
+                    <Text style={styles.btnSolidText}>Съел(а) ~15 г угл. (таймер 15м)</Text>
                   </Pressable>
                 )}
               </View>
             )}
 
+            {/* Hero Card matching Web Preview */}
             <View style={styles.card}>
-              <Text style={styles.muted}>
-                Текущая глюкоза{readingAgeMin !== null ? ` · ${readingAgeMin === 0 ? 'только что' : `${readingAgeMin} мин назад`}` : ''}
-              </Text>
-              <View style={styles.heroRow}>
-                <Text style={[styles.bigVal, { color: snap.currentMmol == null ? '#94A3B8' : snap.currentMmol < settings.targetMinMmol ? '#F87171' : snap.currentMmol > settings.targetMaxMmol ? '#FBBF24' : '#34D399' }]}>
-                  {snap.currentMmol != null ? snap.currentMmol.toFixed(1) : '—'}
+              <View style={styles.heroMetaRow}>
+                <Text style={styles.mutedSmall}>
+                  Текущая глюкоза · Коридор {settings.targetMinMmol.toFixed(1)}–{settings.targetMaxMmol.toFixed(1)}
                 </Text>
-                <Text style={styles.unit}>ммоль/л</Text>
+                <Text style={styles.monoSmall}>{formatElapsed(snap.lastTs, nowTs)}</Text>
               </View>
-              {forecast.hasEnoughData && <XdripVectorDial forecast={forecast} />}
-              {snap.error && <Text style={styles.errText}>{snap.error}</Text>}
-              <View style={styles.row}>
-                <Pressable disabled={refreshing} style={[styles.btnDark, { flex: 1 }]} onPress={() => void refresh()}>
-                  {refreshing ? <ActivityIndicator color="#F8FAFC" /> : <Text style={styles.btnText}>Обновить</Text>}
-                </Pressable>
-                <Pressable style={[styles.btnInsulin, { flex: 1 }]} onPress={() => { setShowInsulin((v) => !v); setShowMeal(false); }}>
-                  <Text style={styles.btnText}>
-                    Инсулин{forecast.iobUnits > 0.04 ? ` · ${forecast.iobUnits.toFixed(1)}` : ''}
+
+              <View style={styles.heroMainRow}>
+                <View style={styles.heroValWrap}>
+                  <Text style={[styles.bigVal, { color: statusInfo.numberColor }]}>
+                    {snap.currentMmol != null ? snap.currentMmol.toFixed(1) : '—'}
                   </Text>
-                </Pressable>
-                <Pressable style={[styles.btnMeal, { flex: 1 }]} onPress={() => { setShowMeal((v) => !v); setShowInsulin(false); }}>
-                  <Text style={styles.btnText}>
-                    Еда{forecast.activeMealRiseMmol > 0.1 ? ` · +${forecast.activeMealRiseMmol.toFixed(1)}` : ''}
+                  <Text style={styles.unit}>ммоль/л</Text>
+                </View>
+                {forecast.hasEnoughData && <XdripVectorDial forecast={forecast} />}
+              </View>
+
+              <View style={styles.heroFooter}>
+                <View style={styles.heroStatusRow}>
+                  <Text style={[styles.heroStatusText, { color: statusInfo.color }]}>
+                    {statusInfo.glyph} {statusInfo.label}
                   </Text>
+                  {snap.deltaMmol != null && (
+                    <Text style={styles.monoSmall}>
+                      Δ {snap.deltaMmol >= 0 ? '+' : ''}{snap.deltaMmol.toFixed(1)}
+                    </Text>
+                  )}
+                </View>
+
+                <View style={styles.actionsGrid}>
+                  <Pressable
+                    style={[
+                      styles.actionBtn,
+                      showInsulin || forecast.iobUnits > 0.04 ? styles.actionBtnInsulinActive : styles.actionBtnInsulin,
+                    ]}
+                    onPress={() => { setShowInsulin((v) => !v); setShowMeal(false); setShowManual(false); }}
+                  >
+                    <Text
+                      style={[
+                        styles.actionBtnText,
+                        { color: showInsulin || forecast.iobUnits > 0.04 ? '#FFFFFF' : '#C4B5FD' },
+                      ]}
+                    >
+                      Инсулин{forecast.iobUnits > 0.04 ? ` · ${forecast.iobUnits.toFixed(1)}` : ''}
+                    </Text>
+                  </Pressable>
+                  <Pressable
+                    style={[
+                      styles.actionBtn,
+                      showMeal || forecast.activeMealRiseMmol > 0.1 ? styles.actionBtnMealActive : styles.actionBtnMeal,
+                    ]}
+                    onPress={() => { setShowMeal((v) => !v); setShowInsulin(false); setShowManual(false); }}
+                  >
+                    <Text
+                      style={[
+                        styles.actionBtnText,
+                        { color: showMeal || forecast.activeMealRiseMmol > 0.1 ? '#FFFFFF' : '#FCD34D' },
+                      ]}
+                    >
+                      Еда{forecast.activeMealRiseMmol > 0.1 ? ` · +${forecast.activeMealRiseMmol.toFixed(1)}` : ''}
+                    </Text>
+                  </Pressable>
+                  <Pressable
+                    style={[styles.actionBtn, showManual ? styles.actionBtnOutlineActive : styles.actionBtnOutline]}
+                    onPress={() => { setShowManual((v) => !v); setShowInsulin(false); setShowMeal(false); }}
+                  >
+                    <Text style={styles.actionBtnOutlineText}>+ Замер</Text>
+                  </Pressable>
+                  <Pressable style={[styles.actionBtn, styles.actionBtnSky]} onPress={() => setTab('ai')}>
+                    <Text style={styles.actionBtnSkyText}>Оценить еду</Text>
+                  </Pressable>
+                </View>
+              </View>
+            </View>
+
+            {/* Compact xDrip+ Polling Card matching Web Preview */}
+            <View style={styles.pollCard}>
+              <View style={styles.pollTop}>
+                <View style={{ flex: 1, gap: 2 }}>
+                  <Text style={styles.pollTitle}>Локальный опрос xDrip+</Text>
+                  <Text style={styles.pollUrl} numberOfLines={1}>{settings.xdripUrl}</Text>
+                </View>
+                <Pressable disabled={refreshing} style={styles.btnRefreshLight} onPress={() => void refresh()}>
+                  {refreshing ? (
+                    <ActivityIndicator size="small" color="#0B0F17" />
+                  ) : (
+                    <Text style={styles.btnRefreshLightText}>Обновить CGM</Text>
+                  )}
                 </Pressable>
               </View>
+              {snap.error ? (
+                <View style={styles.pollErrBox}>
+                  <Text style={styles.errText}>{snap.error}</Text>
+                </View>
+              ) : lastSyncOkTs ? (
+                <Text style={styles.pollOkText}>
+                  ✓ Синхронизировано · {formatElapsed(lastSyncOkTs, nowTs)} · записей: {snap.history.length}
+                </Text>
+              ) : (
+                <Text style={styles.mutedSmall}>
+                  Автоопрос каждые {settings.pollIntervalSec} с · пауза при сворачивании приложения
+                </Text>
+              )}
             </View>
 
             {showInsulin && (
               <View style={styles.insulinCard}>
-                <Text style={styles.cardTitle}>Внести вколотый инсулин</Text>
+                <View style={styles.drawerHeader}>
+                  <Text style={styles.cardTitle}>Внести вколотый инсулин</Text>
+                  <Pressable onPress={() => setShowInsulin(false)}>
+                    <Text style={styles.mutedSmall}>Скрыть</Text>
+                  </Pressable>
+                </View>
                 <Text style={styles.muted}>
-                  IOB: {forecast.iobUnits.toFixed(1)} ЕД · ISF {settings.insulinSensitivity.toFixed(1)} · DIA {settings.insulinDurationHours} ч (ориентировочно, не расчёт дозы)
+                  IOB: {forecast.iobUnits.toFixed(1)} ЕД · ISF {settings.insulinSensitivity.toFixed(1)} · DIA {settings.insulinDurationHours} ч (ориентир, не расчёт дозы)
                 </Text>
                 <View style={styles.row}>
                   <TextInput
@@ -672,11 +1133,11 @@ export default function App() {
                     placeholderTextColor="#64748B"
                     keyboardType="decimal-pad"
                   />
-                  <Pressable style={styles.btnInsulin} onPress={() => void handleAddInsulin()}>
-                    <Text style={styles.btnText}>Записать</Text>
+                  <Pressable style={styles.btnInsulinSolid} onPress={() => void handleAddInsulin()}>
+                    <Text style={styles.btnSolidText}>Записать</Text>
                   </Pressable>
                 </View>
-                <View style={styles.row}>
+                <View style={styles.segBar}>
                   {([
                     [0, 'Сейчас'],
                     [15, '-15м'],
@@ -686,9 +1147,9 @@ export default function App() {
                     <Pressable
                       key={m}
                       onPress={() => setInsulinAgoMin(m)}
-                      style={[styles.agoChip, insulinAgoMin === m && styles.agoChipActive]}
+                      style={[styles.segItem, insulinAgoMin === m && styles.segItemActiveViolet]}
                     >
-                      <Text style={styles.agoText}>{label}</Text>
+                      <Text style={[styles.segText, insulinAgoMin === m && styles.segTextActive]}>{label}</Text>
                     </Pressable>
                   ))}
                 </View>
@@ -700,9 +1161,9 @@ export default function App() {
                   placeholderTextColor="#64748B"
                 />
                 {insulinEntries.slice(0, 5).map((ins) => (
-                  <View key={ins.id} style={styles.histRow}>
+                  <View key={ins.id} style={styles.listRow}>
                     <Text style={styles.insVal}>{ins.units.toFixed(1)} ЕД</Text>
-                    <Text style={styles.muted}>{new Date(ins.ts).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })}</Text>
+                    <Text style={styles.monoSmall}>{fmtTime(ins.ts)}</Text>
                     <Pressable onPress={() => void handleDeleteInsulin(ins.id)}>
                       <Text style={styles.errText}>Удалить</Text>
                     </Pressable>
@@ -713,28 +1174,27 @@ export default function App() {
 
             {showMeal && (
               <View style={styles.mealCard}>
-                <Text style={styles.cardTitle}>Прогноз подъёма от еды</Text>
+                <View style={styles.drawerHeader}>
+                  <Text style={styles.cardTitle}>Прогноз подъёма от еды</Text>
+                  <Pressable onPress={() => setShowMeal(false)}>
+                    <Text style={styles.mutedSmall}>Скрыть</Text>
+                  </Pressable>
+                </View>
                 <Text style={styles.muted}>
-                  Введите предполагаемый рост или пиковый сахар (из ответа ИИ или вручную). Кривая строится ориентировочно до 120 мин.
+                  Введите предполагаемый рост или пиковый сахар (из ответа ИИ или вручную). Ориентировочная кривая до 120 мин.
                 </Text>
-                <View style={styles.row}>
+                <View style={styles.segBar}>
                   <Pressable
-                    onPress={() => {
-                      setMealMode('delta');
-                      setMealRiseInput('6.0');
-                    }}
-                    style={[styles.agoChip, mealMode === 'delta' && styles.mealChipActive]}
+                    onPress={() => { setMealMode('delta'); setMealRiseInput('6.0'); }}
+                    style={[styles.segItem, mealMode === 'delta' && styles.segItemActiveAmber]}
                   >
-                    <Text style={styles.agoText}>+ Подъём</Text>
+                    <Text style={[styles.segText, mealMode === 'delta' && styles.segTextActive]}>+ Подъём</Text>
                   </Pressable>
                   <Pressable
-                    onPress={() => {
-                      setMealMode('target');
-                      setMealRiseInput(String(((snap.currentMmol ?? 6) + 6).toFixed(1)));
-                    }}
-                    style={[styles.agoChip, mealMode === 'target' && styles.mealChipActive]}
+                    onPress={() => { setMealMode('target'); setMealRiseInput(String(((snap.currentMmol ?? 6) + 6).toFixed(1))); }}
+                    style={[styles.segItem, mealMode === 'target' && styles.segItemActiveAmber]}
                   >
-                    <Text style={styles.agoText}>До пика</Text>
+                    <Text style={[styles.segText, mealMode === 'target' && styles.segTextActive]}>До пика</Text>
                   </Pressable>
                 </View>
                 <View style={styles.row}>
@@ -746,23 +1206,23 @@ export default function App() {
                     placeholderTextColor="#64748B"
                     keyboardType="decimal-pad"
                   />
-                  <Pressable style={styles.btnMeal} onPress={() => void handleAddMealForecast()}>
-                    <Text style={styles.btnText}>На график</Text>
+                  <Pressable style={styles.btnMealSolid} onPress={() => void handleAddMealForecast()}>
+                    <Text style={styles.btnSolidText}>На график</Text>
                   </Pressable>
                 </View>
-                <View style={styles.row}>
+                <View style={styles.segBar}>
                   {([60, 90, 120, 180] as const).map((dur) => (
                     <Pressable
                       key={dur}
                       onPress={() => setMealDurMin(dur)}
-                      style={[styles.agoChip, mealDurMin === dur && styles.mealChipActive]}
+                      style={[styles.segItem, mealDurMin === dur && styles.segItemActiveAmber]}
                     >
-                      <Text style={styles.agoText}>{dur}м</Text>
+                      <Text style={[styles.segText, mealDurMin === dur && styles.segTextActive]}>{dur}м</Text>
                     </Pressable>
                   ))}
                 </View>
-                <Text style={styles.muted}>Когда съедено:</Text>
-                <View style={styles.row}>
+                <Text style={styles.mutedSmall}>Когда съедено:</Text>
+                <View style={styles.segBar}>
                   {([
                     [0, 'Сейчас'],
                     [15, '-15м'],
@@ -772,9 +1232,9 @@ export default function App() {
                     <Pressable
                       key={m}
                       onPress={() => setMealAgoMin(m)}
-                      style={[styles.agoChip, mealAgoMin === m && styles.mealChipActive]}
+                      style={[styles.segItem, mealAgoMin === m && styles.segItemActiveAmber]}
                     >
-                      <Text style={styles.agoText}>{label}</Text>
+                      <Text style={[styles.segText, mealAgoMin === m && styles.segTextActive]}>{label}</Text>
                     </Pressable>
                   ))}
                 </View>
@@ -789,9 +1249,9 @@ export default function App() {
                   const elapsedMin = Math.max(0, Math.round((nowTs - m.ts) / 60000));
                   const remMin = Math.max(0, m.durationMin - elapsedMin);
                   return (
-                    <View key={m.id} style={styles.histRow}>
+                    <View key={m.id} style={styles.listRow}>
                       <Text style={styles.mealVal}>+{m.riseMmol.toFixed(1)} ммоль/л</Text>
-                      <Text style={styles.muted}>
+                      <Text style={styles.mutedSmall}>
                         {m.source === 'ai' ? 'ИИ · ' : ''}{remMin > 0 ? `осталось ~${remMin}м` : 'завершено'}
                       </Text>
                       <Pressable onPress={() => void handleDeleteMeal(m.id)}>
@@ -803,158 +1263,537 @@ export default function App() {
               </View>
             )}
 
+            {showManual && (
+              <View style={styles.card}>
+                <View style={styles.drawerHeader}>
+                  <Text style={styles.cardTitle}>Добавить замер вручную</Text>
+                  <Pressable onPress={() => setShowManual(false)}>
+                    <Text style={styles.mutedSmall}>Скрыть</Text>
+                  </Pressable>
+                </View>
+                <View style={styles.row}>
+                  <TextInput
+                    style={styles.input}
+                    value={manualInput}
+                    onChangeText={setManualInput}
+                    placeholder="6.4"
+                    placeholderTextColor="#64748B"
+                    keyboardType="decimal-pad"
+                  />
+                  <Pressable style={styles.btnSkySolid} onPress={() => void handleAddManual()}>
+                    <Text style={styles.btnSolidText}>Сохранить</Text>
+                  </Pressable>
+                </View>
+                {manualFeedback && <Text style={styles.pollOkText}>{manualFeedback}</Text>}
+              </View>
+            )}
+
+            {/* Main Glucose Chart + Forecast & Confidence Cone */}
             <View style={styles.card}>
-              <Text style={styles.cardTitle}>
-                График + прогноз {forecast.activeMealRiseMmol > 0.1 ? '120' : '60'} мин
-              </Text>
-              <View style={styles.chartBox}>
-                <View style={[styles.line, { bottom: chartPoints.toBottom(settings.targetMaxMmol), borderColor: '#F59E0B' }]} />
-                <View style={[styles.line, { bottom: chartPoints.toBottom(settings.targetMinMmol), borderColor: '#EF4444' }]} />
-                <View style={styles.dotsRow}>
-                  {chartPoints.hist.map((p, i) => (
-                    <View key={`h-${p.ts}-${i}`} style={styles.slot}>
-                      <View style={[styles.dot, { bottom: chartPoints.toBottom(p.mmol), backgroundColor: '#38BDF8' }]} />
+              <View style={{ gap: 2 }}>
+                <Text style={styles.cardTitle}>График глюкозы и прогноз тенденции</Text>
+                <Text style={styles.mutedSmall}>
+                  Коридор {settings.targetMinMmol.toFixed(1)}–{settings.targetMaxMmol.toFixed(1)} ммоль/л · {chartFullScale ? '0.1–30.0 (полная)' : 'автомасштаб'}
+                </Text>
+              </View>
+
+              <View style={styles.chartControls}>
+                <View style={styles.windowSeg}>
+                  {WINDOWS.map((w) => (
+                    <Pressable
+                      key={w.hours}
+                      onPress={() => setWindowHours(w.hours)}
+                      style={[styles.windowBtn, windowHours === w.hours && styles.windowBtnActive]}
+                    >
+                      <Text style={[styles.windowBtnText, windowHours === w.hours && styles.windowBtnTextActive]}>
+                        {w.label}
+                      </Text>
+                    </Pressable>
+                  ))}
+                </View>
+                <Pressable
+                  onPress={() => setShowForecast((v) => !v)}
+                  style={[styles.ctrlChip, showForecast && styles.ctrlChipSky]}
+                >
+                  <Text style={[styles.ctrlChipText, showForecast && { color: '#7DD3FC' }]}>
+                    {showForecast ? 'Прогноз: вкл' : 'Прогноз: выкл'}
+                  </Text>
+                </Pressable>
+                <Pressable
+                  onPress={() => setChartFullScale((v) => !v)}
+                  style={styles.ctrlChip}
+                >
+                  <Text style={styles.ctrlChipText}>{chartFullScale ? 'Авто' : '0.1–30'}</Text>
+                </Pressable>
+              </View>
+
+              <View style={styles.chartOuter}>
+                <View style={styles.yAxis}>
+                  {chartModel.yTicks.map((tv, i) => (
+                    <Text
+                      key={`yt-${i}`}
+                      style={[styles.axisTickText, { top: Math.max(0, Math.min(CHART_H - 13, chartModel.toY(tv) - 6)) }]}
+                    >
+                      {tv.toFixed(tv % 1 === 0 ? 0 : 1)}
+                    </Text>
+                  ))}
+                </View>
+
+                <View style={styles.chartCanvas} onLayout={onPlotLayout}>
+                  {/* Horizontal gridlines */}
+                  {chartModel.yTicks.map((tv, i) => (
+                    <View key={`gl-${i}`} style={[styles.gridLine, { top: chartModel.toY(tv) }]} />
+                  ))}
+
+                  {/* Shaded target corridor */}
+                  {!chartModel.empty && (
+                    <View
+                      style={[
+                        styles.targetBand,
+                        {
+                          top: chartModel.toY(settings.targetMaxMmol),
+                          height: Math.max(
+                            4,
+                            chartModel.toY(settings.targetMinMmol) - chartModel.toY(settings.targetMaxMmol)
+                          ),
+                        },
+                      ]}
+                    />
+                  )}
+
+                  {/* Dashed target lines */}
+                  <View style={[styles.targetLine, { top: chartModel.toY(settings.targetMaxMmol), borderColor: 'rgba(245, 158, 11, 0.7)' }]} />
+                  <View style={[styles.targetLine, { top: chartModel.toY(settings.targetMinMmol), borderColor: 'rgba(244, 63, 94, 0.75)' }]} />
+
+                  {/* Future forecast backdrop & now divider */}
+                  {!chartModel.empty && showForecast && (
+                    <>
+                      <View style={[styles.futureZone, { left: chartModel.nowX, right: 0 }]} />
+                      <View style={[styles.nowDivider, { left: chartModel.nowX }]} />
+                      <Text
+                        style={[
+                          styles.nowLabel,
+                          { left: Math.max(2, Math.min(plotWidth - 40, chartModel.nowX - 18)) },
+                        ]}
+                      >
+                        сейчас
+                      </Text>
+                    </>
+                  )}
+
+                  {/* Insulin & meal markers */}
+                  {chartModel.markers.map((mk) => (
+                    <View key={mk.key} style={[styles.eventLine, { left: mk.x, borderColor: mk.color }]}>
+                      <Text style={[styles.eventLabel, { color: mk.color }]}>{mk.label}</Text>
                     </View>
                   ))}
-                  {chartPoints.pred.map((p, i) => (
-                    <View key={`p-${p.ts}-${i}`} style={styles.slot}>
-                      {Math.abs(p.baselineMmol - p.mmol) >= 0.15 && (
-                        <View style={[styles.baseDot, { bottom: chartPoints.toBottom(p.baselineMmol) }]} />
-                      )}
-                      <View style={[styles.predDot, { bottom: chartPoints.toBottom(p.mmol) }]} />
-                    </View>
+
+                  {/* Forecast confidence cone */}
+                  {chartModel.coneBars.map((cb) => (
+                    <View
+                      key={cb.key}
+                      style={{
+                        position: 'absolute',
+                        left: cb.left,
+                        width: cb.width,
+                        top: cb.top,
+                        height: cb.height,
+                        backgroundColor: chartModel.coneColor,
+                      }}
+                    />
+                  ))}
+
+                  {/* Baseline trend curve (if insulin/meal shifts forecast) */}
+                  {chartModel.baseSegments.map((s) => (
+                    <View
+                      key={s.key}
+                      style={{
+                        position: 'absolute',
+                        left: s.left,
+                        top: s.top,
+                        width: s.width,
+                        height: s.thickness,
+                        backgroundColor: s.color,
+                        opacity: s.opacity,
+                        borderRadius: 1,
+                        transform: [{ rotate: `${s.angle}rad` }],
+                      }}
+                    />
+                  ))}
+
+                  {/* Historical curve segments */}
+                  {chartModel.histSegments.map((s) => (
+                    <View
+                      key={s.key}
+                      style={{
+                        position: 'absolute',
+                        left: s.left,
+                        top: s.top,
+                        width: s.width,
+                        height: s.thickness,
+                        backgroundColor: s.color,
+                        borderRadius: 1.5,
+                        transform: [{ rotate: `${s.angle}rad` }],
+                      }}
+                    />
+                  ))}
+
+                  {/* Sparse history dots */}
+                  {chartModel.sparseDots.map((d) => (
+                    <View key={d.key} style={[styles.sparseDot, { left: d.x - 2, top: d.y - 2 }]} />
+                  ))}
+
+                  {/* Forecast curve segments */}
+                  {chartModel.predSegments.map((s) => (
+                    <View
+                      key={s.key}
+                      style={{
+                        position: 'absolute',
+                        left: s.left,
+                        top: s.top,
+                        width: s.width,
+                        height: s.thickness,
+                        backgroundColor: s.color,
+                        opacity: s.opacity,
+                        borderRadius: 1.5,
+                        transform: [{ rotate: `${s.angle}rad` }],
+                      }}
+                    />
+                  ))}
+
+                  {/* Current value halo dot */}
+                  {chartModel.lastPoint && (
+                    <>
+                      <View
+                        style={[
+                          styles.currentHalo,
+                          {
+                            left: chartModel.lastPoint.x - 9,
+                            top: chartModel.lastPoint.y - 9,
+                            borderColor: chartModel.lastPoint.color,
+                          },
+                        ]}
+                      />
+                      <View
+                        style={[
+                          styles.currentDot,
+                          {
+                            left: chartModel.lastPoint.x - 4.5,
+                            top: chartModel.lastPoint.y - 4.5,
+                            backgroundColor: chartModel.lastPoint.color,
+                          },
+                        ]}
+                      />
+                    </>
+                  )}
+                </View>
+              </View>
+
+              {/* X-axis labels */}
+              <View style={styles.xAxisRow}>
+                <View style={{ width: Y_AXIS_W }} />
+                <View style={styles.xAxisLabelsWrap}>
+                  {chartModel.xLabels.map((xl) => (
+                    <Text
+                      key={xl.key}
+                      style={[
+                        styles.axisTickTextBottom,
+                        { left: xl.left, color: xl.muted ? '#7DD3FC' : '#64748B' },
+                      ]}
+                    >
+                      {xl.text}
+                    </Text>
                   ))}
                 </View>
               </View>
-              <Text style={styles.muted}>{forecast.summary}</Text>
+
+              {/* Forecast summary banner + milestone cards */}
               {forecast.hasEnoughData && (
-                <View style={styles.predRow}>
-                  <Text style={styles.predChip}>+15м: {forecast.at15?.mmol.toFixed(1) ?? '—'}</Text>
-                  <Text style={styles.predChip}>+30м: {forecast.at30?.mmol.toFixed(1) ?? '—'}</Text>
-                  <Text style={styles.predChip}>+60м: {forecast.at60?.mmol.toFixed(1) ?? '—'}</Text>
-                  {forecast.at120 && (
-                    <Text style={[styles.predChip, { color: '#FBBF24' }]}>
-                      +120м: {forecast.at120.mmol.toFixed(1)}
+                <View style={styles.forecastSection}>
+                  <View style={[styles.forecastBanner, forecastBannerStyle]}>
+                    <Text style={[styles.forecastBannerText, { color: forecastBannerTextColor }]}>
+                      {forecast.summary}
                     </Text>
-                  )}
+                  </View>
+
+                  <View style={styles.milestoneGrid}>
+                    {[
+                      { label: 'Через 15 мин', pt: forecast.at15 },
+                      { label: 'Через 30 мин', pt: forecast.at30 },
+                      { label: 'Через 60 мин', pt: forecast.at60 },
+                      ...(forecast.at120 ? [{ label: 'Через 120 мин', pt: forecast.at120 }] : []),
+                    ].map(({ label, pt }) => (
+                      <View key={label} style={styles.milestoneCard}>
+                        <Text style={styles.milestoneLabel}>{label}</Text>
+                        <Text style={styles.milestoneVal}>
+                          {pt ? `~${pt.mmol.toFixed(1)}` : '—'}
+                          <Text style={styles.milestoneUnit}> ммоль/л</Text>
+                        </Text>
+                        {pt && (
+                          <Text style={styles.milestoneRange}>
+                            {pt.lowMmol.toFixed(1)}–{pt.highMmol.toFixed(1)}
+                          </Text>
+                        )}
+                      </View>
+                    ))}
+                  </View>
                 </View>
               )}
             </View>
 
+            {/* ATTD 5-tier TIR Card */}
             {clinicalStats.count > 0 && (
               <View style={styles.card}>
-                <Text style={styles.cardTitle}>ATTD · Время в диапазонах ({clinicalStats.daysSpan.toFixed(1)} дн.)</Text>
+                <View style={styles.cardHeaderRow}>
+                  <Text style={styles.cardTitle}>Диапазоны ATTD ({clinicalStats.daysSpan.toFixed(1)} дн.)</Text>
+                  <Text style={styles.monoSmall}>цель TIR ≥70%</Text>
+                </View>
                 <View style={styles.tirBar}>
-                  {clinicalStats.veryLowPct > 0 && <View style={[styles.tirSeg, { flex: clinicalStats.veryLowPct, backgroundColor: '#991B1B' }]} />}
-                  {clinicalStats.lowPct > 0 && <View style={[styles.tirSeg, { flex: clinicalStats.lowPct, backgroundColor: '#EF4444' }]} />}
+                  {clinicalStats.veryLowPct > 0 && <View style={[styles.tirSeg, { flex: clinicalStats.veryLowPct, backgroundColor: '#9F1239' }]} />}
+                  {clinicalStats.lowPct > 0 && <View style={[styles.tirSeg, { flex: clinicalStats.lowPct, backgroundColor: '#F43F5E' }]} />}
                   {clinicalStats.inRangePct > 0 && <View style={[styles.tirSeg, { flex: clinicalStats.inRangePct, backgroundColor: '#10B981' }]} />}
                   {clinicalStats.highPct > 0 && <View style={[styles.tirSeg, { flex: clinicalStats.highPct, backgroundColor: '#F59E0B' }]} />}
                   {clinicalStats.veryHighPct > 0 && <View style={[styles.tirSeg, { flex: clinicalStats.veryHighPct, backgroundColor: '#EA580C' }]} />}
                 </View>
-                <View style={styles.predRow}>
-                  <Text style={[styles.tirChip, { color: '#FCA5A5' }]}>&lt;3.0: {clinicalStats.veryLowPct}%</Text>
-                  <Text style={[styles.tirChip, { color: '#F87171' }]}>3.0–{(settings.targetMinMmol - 0.1).toFixed(1)}: {clinicalStats.lowPct}%</Text>
-                  <Text style={[styles.tirChip, { color: '#34D399' }]}>Норма: {clinicalStats.inRangePct}% (≥70%)</Text>
-                  <Text style={[styles.tirChip, { color: '#FBBF24' }]}>до 13.9: {clinicalStats.highPct}%</Text>
-                  <Text style={[styles.tirChip, { color: '#FB923C' }]}>&gt;13.9: {clinicalStats.veryHighPct}%</Text>
+
+                <View style={styles.tirGrid}>
+                  {[
+                    { color: '#9F1239', label: '<3.0', val: `${clinicalStats.veryLowPct}%`, goal: '<1%' },
+                    { color: '#F43F5E', label: settings.targetMinMmol > 3.0 ? `3.0–${(settings.targetMinMmol - 0.1).toFixed(1)}` : `<${settings.targetMinMmol.toFixed(1)}`, val: `${clinicalStats.lowPct}%`, goal: '<4%' },
+                    { color: '#10B981', label: 'Норма', val: `${clinicalStats.inRangePct}%`, goal: '≥70%' },
+                    { color: '#F59E0B', label: `${(settings.targetMaxMmol + 0.1).toFixed(1)}–13.9`, val: `${clinicalStats.highPct}%`, goal: '<25%' },
+                    { color: '#EA580C', label: '>13.9', val: `${clinicalStats.veryHighPct}%`, goal: '<5%' },
+                  ].map((item) => (
+                    <View key={item.label} style={styles.tirCell}>
+                      <View style={styles.tirLabelRow}>
+                        <View style={[styles.tirDot, { backgroundColor: item.color }]} />
+                        <Text style={styles.tirLbl} numberOfLines={1}>{item.label}</Text>
+                      </View>
+                      <Text style={styles.tirVal}>{item.val}</Text>
+                      <Text style={styles.tirGoal}>{item.goal}</Text>
+                    </View>
+                  ))}
                 </View>
-                <View style={styles.predRow}>
-                  <Text style={styles.predChip}>Средн.: {clinicalStats.avg.toFixed(1)}</Text>
-                  <Text style={styles.predChip}>GMI: {clinicalStats.gmi.toFixed(1)}%</Text>
-                  <Text style={[styles.predChip, { color: clinicalStats.cv <= 36 ? '#34D399' : '#FBBF24' }]}>
-                    CV: {clinicalStats.cv.toFixed(1)}% (≤36%)
-                  </Text>
-                  <Text style={styles.predChip}>Гипо: {clinicalStats.hypoEpisodes}</Text>
+
+                <View style={styles.kpiRow}>
+                  <View style={styles.kpiTile}>
+                    <Text style={styles.kpiLabel}>Средняя</Text>
+                    <Text style={styles.kpiVal}>{clinicalStats.avg.toFixed(1)}</Text>
+                  </View>
+                  <View style={styles.kpiTile}>
+                    <Text style={styles.kpiLabel}>GMI</Text>
+                    <Text style={styles.kpiVal}>{clinicalStats.gmi.toFixed(1)}%</Text>
+                  </View>
+                  <View style={styles.kpiTile}>
+                    <Text style={styles.kpiLabel}>CV%</Text>
+                    <Text style={[styles.kpiVal, { color: clinicalStats.cv <= 36 ? '#34D399' : '#FBBF24' }]}>
+                      {clinicalStats.cv.toFixed(1)}%
+                    </Text>
+                  </View>
+                  <View style={styles.kpiTile}>
+                    <Text style={styles.kpiLabel}>Гипо</Text>
+                    <Text style={[styles.kpiVal, { color: clinicalStats.hypoEpisodes > 0 ? '#F87171' : '#F8FAFC' }]}>
+                      {clinicalStats.hypoEpisodes}
+                    </Text>
+                  </View>
                 </View>
               </View>
             )}
 
+            {/* AGP 24h Percentile Band Profile */}
             {clinicalStats.count >= 6 && (
               <View style={styles.card}>
-                <Text style={styles.cardTitle}>Профиль AGP · 24 часа (медианы по 2 ч)</Text>
-                <View style={styles.agpWrap}>
-                  {clinicalStats.agpBlocks.map((b) => {
-                    const hPct = b.count ? Math.min(100, Math.max(8, ((b.median - 2) / 14) * 100)) : 4;
-                    const color = !b.count
-                      ? '#334155'
-                      : b.median < settings.targetMinMmol
-                        ? '#EF4444'
-                        : b.median > settings.targetMaxMmol
-                          ? '#F59E0B'
-                          : '#10B981';
-                    return (
-                      <View key={b.label} style={styles.agpCol}>
-                        <Text style={styles.agpVal}>{b.count ? b.median.toFixed(0) : ''}</Text>
-                        <View style={styles.agpTrack}>
-                          <View style={[styles.agpBar, { height: `${Math.round(hPct)}%`, backgroundColor: color }]} />
-                        </View>
-                        <Text style={styles.agpLbl}>{b.label.replace('ч', '')}</Text>
-                      </View>
-                    );
-                  })}
+                <View style={styles.cardHeaderRow}>
+                  <Text style={styles.cardTitle}>Профиль AGP · 24 часа</Text>
+                  <Text style={styles.monoSmall}>10–90% · 25–75% · p50</Text>
                 </View>
-                <Text style={styles.muted}>
+
+                <View style={styles.agpOuter}>
+                  <View style={styles.yAxisAgp}>
+                    {agpModel.yTicks.map((tv, i) => (
+                      <Text
+                        key={`ay-${i}`}
+                        style={[styles.axisTickText, { top: Math.max(0, Math.min(AGP_H - 13, agpModel.toY(tv) - 6)) }]}
+                      >
+                        {tv.toFixed(tv % 1 === 0 ? 0 : 1)}
+                      </Text>
+                    ))}
+                  </View>
+
+                  <View style={styles.agpCanvas} onLayout={onAgpLayout}>
+                    <View
+                      style={[
+                        styles.targetBand,
+                        {
+                          top: agpModel.toY(settings.targetMaxMmol),
+                          height: Math.max(
+                            4,
+                            agpModel.toY(settings.targetMinMmol) - agpModel.toY(settings.targetMaxMmol)
+                          ),
+                        },
+                      ]}
+                    />
+                    <View style={[styles.targetLine, { top: agpModel.toY(settings.targetMaxMmol), borderColor: 'rgba(245, 158, 11, 0.7)' }]} />
+                    <View style={[styles.targetLine, { top: agpModel.toY(settings.targetMinMmol), borderColor: 'rgba(244, 63, 94, 0.75)' }]} />
+
+                    {clinicalStats.agpBlocks.map((b, i) => {
+                      if (!b.count) return null;
+                      const cx = (i + 0.5) * agpModel.colW;
+                      const outerW = Math.max(8, agpModel.colW * 0.78);
+                      const innerW = Math.max(6, agpModel.colW * 0.56);
+                      const y90 = agpModel.toY(b.p90);
+                      const y10 = agpModel.toY(b.p10);
+                      const y75 = agpModel.toY(b.p75);
+                      const y25 = agpModel.toY(b.p25);
+                      const y50 = agpModel.toY(b.p50);
+                      return (
+                        <React.Fragment key={b.label}>
+                          <View
+                            style={{
+                              position: 'absolute',
+                              left: cx - outerW / 2,
+                              width: outerW,
+                              top: y90,
+                              height: Math.max(3, y10 - y90),
+                              backgroundColor: 'rgba(56, 189, 248, 0.16)',
+                              borderRadius: 3,
+                            }}
+                          />
+                          <View
+                            style={{
+                              position: 'absolute',
+                              left: cx - innerW / 2,
+                              width: innerW,
+                              top: y75,
+                              height: Math.max(3, y25 - y75),
+                              backgroundColor: 'rgba(56, 189, 248, 0.36)',
+                              borderRadius: 3,
+                            }}
+                          />
+                          <View
+                            style={{
+                              position: 'absolute',
+                              left: cx - 3,
+                              top: y50 - 3,
+                              width: 6,
+                              height: 6,
+                              borderRadius: 3,
+                              backgroundColor: '#E0F2FE',
+                              borderWidth: 1.5,
+                              borderColor: '#0284C7',
+                            }}
+                          />
+                        </React.Fragment>
+                      );
+                    })}
+
+                    {agpModel.medianSegs.map((s) => (
+                      <View
+                        key={s.key}
+                        style={{
+                          position: 'absolute',
+                          left: s.left,
+                          top: s.top,
+                          width: s.width,
+                          height: s.thickness,
+                          backgroundColor: s.color,
+                          borderRadius: 1,
+                          transform: [{ rotate: `${s.angle}rad` }],
+                        }}
+                      />
+                    ))}
+                  </View>
+                </View>
+
+                <View style={styles.agpLabelsRow}>
+                  <View style={{ width: Y_AXIS_W }} />
+                  <View style={{ flex: 1, flexDirection: 'row' }}>
+                    {clinicalStats.agpBlocks.map((b) => (
+                      <Text key={b.label} style={styles.agpLbl}>{b.label.replace('ч', '')}</Text>
+                    ))}
+                  </View>
+                </View>
+
+                <View style={styles.agpLegend}>
+                  <View style={styles.legendItem}>
+                    <View style={[styles.legendSwatch, { backgroundColor: '#38BDF8', height: 2.5 }]} />
+                    <Text style={styles.legendText}>Медиана</Text>
+                  </View>
+                  <View style={styles.legendItem}>
+                    <View style={[styles.legendSwatch, { backgroundColor: 'rgba(56, 189, 248, 0.42)', height: 8 }]} />
+                    <Text style={styles.legendText}>25–75%</Text>
+                  </View>
+                  <View style={styles.legendItem}>
+                    <View style={[styles.legendSwatch, { backgroundColor: 'rgba(56, 189, 248, 0.18)', height: 8 }]} />
+                    <Text style={styles.legendText}>10–90%</Text>
+                  </View>
+                </View>
+
+                <Text style={styles.monoSmall}>
                   {clinicalStats.peakBlock ? `Пик: ~${clinicalStats.peakBlock.label} (${clinicalStats.peakBlock.median.toFixed(1)})` : ''}
-                  {clinicalStats.peakBlock && clinicalStats.lowBlock ? ' · ' : ''}
-                  {clinicalStats.lowBlock ? `Минимум: ~${clinicalStats.lowBlock.label} (${clinicalStats.lowBlock.median.toFixed(1)})` : ''}
+                  {clinicalStats.peakBlock && clinicalStats.lowBlock ? '  ·  ' : ''}
+                  {clinicalStats.lowBlock ? `Мин: ~${clinicalStats.lowBlock.label} (${clinicalStats.lowBlock.median.toFixed(1)})` : ''}
                 </Text>
               </View>
             )}
-
-            <View style={styles.card}>
-              <Text style={styles.cardTitle}>Добавить замер вручную</Text>
-              <View style={styles.row}>
-                <TextInput
-                  style={styles.input}
-                  value={manualInput}
-                  onChangeText={setManualInput}
-                  placeholder="6.4"
-                  placeholderTextColor="#64748B"
-                  keyboardType="decimal-pad"
-                />
-                <Pressable style={styles.btnPrimary} onPress={() => void handleAddManual()}>
-                  <Text style={styles.btnText}>+</Text>
-                </Pressable>
-              </View>
-            </View>
           </>
         )}
 
         {tab === 'history' && (
-          <View style={styles.card}>
-            <Text style={styles.cardTitle}>Сводка для врача</Text>
-            <View style={styles.row}>
-              <Pressable disabled={!clinicalStats.count} style={[styles.btnAccent, { flex: 1 }]} onPress={() => void handleShareReport()}>
-                <Text style={styles.btnText}>Поделиться сводкой</Text>
-              </Pressable>
-              <Pressable disabled={!clinicalStats.count} style={styles.btnDark} onPress={() => setShowReportPreview((v) => !v)}>
-                <Text style={styles.btnText}>{showReportPreview ? 'Скрыть' : 'Текст'}</Text>
-              </Pressable>
+          <>
+            <View style={styles.card}>
+              <Text style={styles.cardTitle}>Сводка для врача</Text>
+              <Text style={styles.muted}>
+                Текстовый отчёт ATTD (TIR, GMI, CV%, эпизоды гипо, AGP) для отправки врачу или сохранения.
+              </Text>
+              <View style={styles.row}>
+                <Pressable disabled={!clinicalStats.count} style={[styles.btnSkySolid, { flex: 1 }]} onPress={() => void handleShareReport()}>
+                  <Text style={styles.btnSolidText}>Поделиться сводкой</Text>
+                </Pressable>
+                <Pressable disabled={!clinicalStats.count} style={styles.btnOutline} onPress={() => setShowReportPreview((v) => !v)}>
+                  <Text style={styles.btnOutlineText}>{showReportPreview ? 'Скрыть' : 'Текст'}</Text>
+                </Pressable>
+              </View>
+              {showReportPreview && clinicalStats.count > 0 && (
+                <View style={styles.reportBox}>
+                  <Text style={styles.reportText}>{buildReportText()}</Text>
+                </View>
+              )}
             </View>
-            {showReportPreview && clinicalStats.count > 0 && (
-              <View style={styles.reportBox}>
-                <Text style={styles.reportText}>{buildReportText()}</Text>
+
+            <View style={styles.card}>
+              <Text style={styles.cardTitle}>Импорт xDrip+ (JSON / ZIP / SQLite)</Text>
+              <Pressable style={styles.btnRefreshLight} onPress={() => void handleImport()}>
+                <Text style={styles.btnRefreshLightText}>Выбрать файл экспорта</Text>
+              </Pressable>
+              {importMsg && <Text style={styles.muted}>{importMsg}</Text>}
+            </View>
+
+            <View style={styles.card}>
+              <View style={styles.cardHeaderRow}>
+                <Text style={styles.cardTitle}>Журнал замеров</Text>
+                <Text style={styles.monoSmall}>всего: {snap.history.length}</Text>
               </View>
-            )}
-            <Text style={styles.cardTitle}>Импорт xDrip+ (JSON / ZIP / SQLite)</Text>
-            <Pressable style={styles.btnPrimary} onPress={() => void handleImport()}>
-              <Text style={styles.btnText}>Выбрать файл экспорта</Text>
-            </Pressable>
-            {importMsg && <Text style={styles.muted}>{importMsg}</Text>}
-            <Text style={styles.cardTitle}>Всего записей: {snap.history.length}</Text>
-            {snap.history.slice(-20).reverse().map((p) => (
-              <View key={p.ts} style={styles.histRow}>
-                <Text style={styles.muted}>{new Date(p.ts).toLocaleTimeString('ru-RU')}</Text>
-                <Text style={styles.histVal}>{p.mmol.toFixed(1)} ммоль/л</Text>
-                <Text style={styles.muted}>{p.source}</Text>
-              </View>
-            ))}
-          </View>
+              {snap.history.slice(-25).reverse().map((p) => {
+                const c = p.mmol < settings.targetMinMmol ? '#F87171' : p.mmol > settings.targetMaxMmol ? '#FBBF24' : '#34D399';
+                return (
+                  <View key={p.ts} style={styles.listRow}>
+                    <Text style={styles.monoSmall}>{fmtTime(p.ts)}</Text>
+                    <Text style={[styles.histVal, { color: c }]}>{p.mmol.toFixed(1)} ммоль/л</Text>
+                    <Text style={styles.mutedSmall}>{p.source}</Text>
+                  </View>
+                );
+              })}
+            </View>
+          </>
         )}
 
         {tab === 'ai' && (
           <View style={styles.card}>
             <Text style={styles.cardTitle}>ИИ-анализ еды (фото или текст)</Text>
+            <Text style={styles.muted}>
+              Ориентировочная оценка углеводов и вероятного отклика глюкозы. Не является медицинской рекомендацией.
+            </Text>
             <TextInput
               style={styles.input}
               value={mealComment}
@@ -962,8 +1801,8 @@ export default function App() {
               placeholder="Например: съел чупа-чупс, сколько поднимется?"
               placeholderTextColor="#64748B"
             />
-            <Text style={styles.muted}>Когда съедено:</Text>
-            <View style={styles.row}>
+            <Text style={styles.mutedSmall}>Когда съедено:</Text>
+            <View style={styles.segBar}>
               {([
                 [0, 'Сейчас'],
                 [15, '-15м'],
@@ -974,21 +1813,21 @@ export default function App() {
                 <Pressable
                   key={m}
                   onPress={() => setEatenAgoMin(m)}
-                  style={[styles.agoChip, eatenAgoMin === m && styles.mealChipActive]}
+                  style={[styles.segItem, eatenAgoMin === m && styles.segItemActiveAmber]}
                 >
-                  <Text style={styles.agoText}>{label}</Text>
+                  <Text style={[styles.segText, eatenAgoMin === m && styles.segTextActive]}>{label}</Text>
                 </Pressable>
               ))}
             </View>
             <View style={styles.row}>
-              <Pressable disabled={aiBusy || !mealComment.trim()} style={[styles.btnMeal, { flex: 1 }]} onPress={() => void handleMealText()}>
-                <Text style={styles.btnText}>По тексту</Text>
+              <Pressable disabled={aiBusy || !mealComment.trim()} style={[styles.btnMealSolid, { flex: 1 }]} onPress={() => void handleMealText()}>
+                <Text style={styles.btnSolidText}>По тексту</Text>
               </Pressable>
-              <Pressable disabled={aiBusy} style={[styles.btnAccent, { flex: 1 }]} onPress={() => void handleMealPhoto()}>
-                <Text style={styles.btnText}>С фото</Text>
+              <Pressable disabled={aiBusy} style={[styles.btnSkySolid, { flex: 1 }]} onPress={() => void handleMealPhoto()}>
+                <Text style={styles.btnSolidText}>С фото</Text>
               </Pressable>
-              <Pressable disabled={aiBusy} style={[styles.btnPrimary, { flex: 1 }]} onPress={() => void handleAiAdvice()}>
-                <Text style={styles.btnText}>Совет</Text>
+              <Pressable disabled={aiBusy} style={[styles.btnOutline, { flex: 0.9 }]} onPress={() => void handleAiAdvice()}>
+                <Text style={styles.btnOutlineText}>Совет</Text>
               </Pressable>
             </View>
             {aiBusy && (
@@ -1001,10 +1840,10 @@ export default function App() {
               <View style={styles.reportBox}>
                 <Text style={styles.cardTitle}>Сравнение ответов ({aiCards.filter((c) => c.ok).length} ИИ)</Text>
                 {aiCards.filter((c) => c.ok).map((c) => (
-                  <View key={`cmp-${c.modelId}`} style={styles.histRow}>
+                  <View key={`cmp-${c.modelId}`} style={styles.listRow}>
                     <Text style={styles.msgText}>{c.label}</Text>
-                    <Text style={styles.muted}>{c.reviewedFromLabel ? 'проверка' : c.modality === 'vision' ? 'фото' : 'текст'}</Text>
-                    <Text style={styles.predChip}>
+                    <Text style={styles.mutedSmall}>{c.reviewedFromLabel ? 'проверка' : c.modality === 'vision' ? 'фото' : 'текст'}</Text>
+                    <Text style={styles.monoSmallBold}>
                       {c.carbsGrams != null ? `${c.carbsGrams}г · ${c.xeEstimate ?? '—'}ХЕ` : '—'}
                     </Text>
                   </View>
@@ -1030,26 +1869,34 @@ export default function App() {
 
               return (
                 <View key={c.modelId} style={styles.aiCard}>
-                  <Text style={styles.cardTitle}>
-                    {c.label} ({c.ok ? 'OK' : c.error})
-                  </Text>
-                  <Text style={styles.muted}>
+                  <View style={styles.cardHeaderRow}>
+                    <Text style={styles.cardTitle}>{c.label}</Text>
+                    <Text style={[styles.monoSmall, { color: c.ok ? '#34D399' : '#F87171' }]}>
+                      {c.ok ? 'OK' : 'Ошибка'}
+                    </Text>
+                  </View>
+                  <Text style={styles.mutedSmall}>
                     {c.modality === 'vision' ? 'фото + текст' : 'только текст'}
                     {c.reviewedFromLabel ? ` · анализ ответа ${c.reviewedFromLabel}` : ''}
                   </Text>
+                  {!c.ok && c.error ? <Text style={styles.errText}>{c.error}</Text> : null}
                   {c.ok && c.modality === 'vision' && (
                     <Pressable
                       disabled={peerBusy[c.modelId]}
-                      style={styles.btnDark}
+                      style={styles.btnOutline}
                       onPress={() => void handlePeerReview(c)}
                     >
-                      <Text style={styles.btnText}>
+                      <Text style={styles.btnOutlineText}>
                         {peerBusy[c.modelId] ? 'Передаём…' : 'Передать текстовым ИИ'}
                       </Text>
                     </Pressable>
                   )}
-                  {c.carbsGrams != null && <Text style={styles.predChip}>Углеводы: {c.carbsGrams} г · {c.xeEstimate ?? '—'} ХЕ</Text>}
-                  {c.summary ? <Text style={styles.muted}>{c.summary.replace(/\*{1,2}/g, '')}</Text> : null}
+                  {c.carbsGrams != null && (
+                    <Text style={styles.monoSmallBold}>
+                      Углеводы: {c.carbsGrams} г · {c.xeEstimate ?? '—'} ХЕ
+                    </Text>
+                  )}
+                  {c.summary ? <Text style={styles.msgText}>{c.summary.replace(/\*{1,2}/g, '')}</Text> : null}
 
                   {c.ok && (
                     <View style={styles.dialogWrap}>
@@ -1065,7 +1912,7 @@ export default function App() {
                       {dialogBusy[c.modelId] && (
                         <View style={styles.thinkingRow}>
                           <ActivityIndicator size="small" color="#38BDF8" />
-                          <Text style={styles.muted}>Модель отвечает…</Text>
+                          <Text style={styles.mutedSmall}>Модель отвечает…</Text>
                         </View>
                       )}
                       {dialogErr[c.modelId] ? <Text style={styles.errText}>{dialogErr[c.modelId]}</Text> : null}
@@ -1079,13 +1926,13 @@ export default function App() {
                         />
                         <Pressable
                           disabled={dialogBusy[c.modelId]}
-                          style={styles.btnAccent}
+                          style={styles.btnSkySolid}
                           onPress={() => void handleFollowUp(c)}
                         >
                           {dialogBusy[c.modelId] ? (
-                            <ActivityIndicator color="#F8FAFC" />
+                            <ActivityIndicator color="#FFFFFF" />
                           ) : (
-                            <Text style={styles.btnText}>→</Text>
+                            <Text style={styles.btnSolidText}>→</Text>
                           )}
                         </Pressable>
                       </View>
@@ -1094,12 +1941,12 @@ export default function App() {
                         <Text style={styles.aiRiseTitle}>Построить предполагаемый график</Text>
                         {detectedRise && (
                           <Pressable
-                            style={styles.aiRiseBtn}
+                            style={styles.btnMealSolid}
                             onPress={() =>
                               void handleApplyAiRise(detectedRise.riseMmol, `${c.label}: ${detectedRise.label}`)
                             }
                           >
-                            <Text style={styles.btnText}>Нанести {detectedRise.label}</Text>
+                            <Text style={styles.btnSolidText}>Нанести {detectedRise.label}</Text>
                           </Pressable>
                         )}
                         <View style={styles.row}>
@@ -1112,7 +1959,7 @@ export default function App() {
                             keyboardType="decimal-pad"
                           />
                           <Pressable
-                            style={styles.btnMeal}
+                            style={styles.btnOutline}
                             onPress={() => {
                               const n = Number(draftRise.replace(',', '.'));
                               if (Number.isFinite(n) && n >= 0.3 && n <= 30) {
@@ -1120,10 +1967,10 @@ export default function App() {
                               }
                             }}
                           >
-                            <Text style={styles.btnText}>На график</Text>
+                            <Text style={styles.btnOutlineText}>На график</Text>
                           </Pressable>
                         </View>
-                        <Text style={styles.muted}>Ориентировочная кривая на 120 мин, не мед. расчёт.</Text>
+                        <Text style={styles.mutedSmall}>Ориентировочная кривая на 120 мин, не мед. расчёт.</Text>
                       </View>
                     </View>
                   )}
@@ -1151,60 +1998,72 @@ export default function App() {
                   void saveAppSettings(next);
                 }}
               />
-              <Text style={styles.muted}>
+              <Text style={styles.mutedSmall}>
                 Настройки → ПРОЧИЕ НАСТРОЙКИ → Настройки интеграций с прил... → Веб служба xDrip (ВКЛ), Открытая веб служба (ВЫКЛ).
               </Text>
               <Pressable
                 disabled={xdripTestBusy}
-                style={styles.btnPrimary}
+                style={styles.btnRefreshLight}
                 onPress={() => void handleTestXdrip()}
               >
                 {xdripTestBusy ? (
-                  <ActivityIndicator color="#F8FAFC" />
+                  <ActivityIndicator size="small" color="#0B0F17" />
                 ) : (
-                  <Text style={styles.btnText}>Проверить связь с xDrip+</Text>
+                  <Text style={styles.btnRefreshLightText}>Проверить связь с xDrip+</Text>
                 )}
               </Pressable>
               {xdripTestResult && (
-                <Text style={{ color: xdripTestResult.ok ? '#34D399' : '#F87171', fontSize: 12, lineHeight: 17 }}>
+                <Text style={{ fontFamily: FONT_SANS, color: xdripTestResult.ok ? '#34D399' : '#F87171', fontSize: 12, lineHeight: 17 }}>
                   {xdripTestResult.text}
                 </Text>
               )}
+            </View>
+
+            <View style={styles.card}>
               <Text style={styles.cardTitle}>Ориентир для модели инсулина</Text>
               <View style={styles.row}>
-                <TextInput
-                  style={styles.input}
-                  keyboardType="decimal-pad"
-                  value={String(settings.insulinSensitivity)}
-                  placeholder="ISF (2.0)"
-                  placeholderTextColor="#64748B"
-                  onChangeText={(val) => {
-                    const n = Number(val.replace(',', '.'));
-                    if (Number.isFinite(n) && n >= 0.5 && n <= 10) {
-                      const next = { ...settings, insulinSensitivity: n };
-                      setSettings(next);
-                      void saveAppSettings(next);
-                    }
-                  }}
-                />
-                <TextInput
-                  style={styles.input}
-                  keyboardType="decimal-pad"
-                  value={String(settings.insulinDurationHours)}
-                  placeholder="DIA (4 ч)"
-                  placeholderTextColor="#64748B"
-                  onChangeText={(val) => {
-                    const n = Number(val.replace(',', '.'));
-                    if (Number.isFinite(n) && n >= 2 && n <= 8) {
-                      const next = { ...settings, insulinDurationHours: n };
-                      setSettings(next);
-                      void saveAppSettings(next);
-                    }
-                  }}
-                />
+                <View style={{ flex: 1, gap: 4 }}>
+                  <Text style={styles.mutedSmall}>ISF (ммоль/л на ЕД)</Text>
+                  <TextInput
+                    style={styles.input}
+                    keyboardType="decimal-pad"
+                    value={String(settings.insulinSensitivity)}
+                    placeholder="2.0"
+                    placeholderTextColor="#64748B"
+                    onChangeText={(val) => {
+                      const n = Number(val.replace(',', '.'));
+                      if (Number.isFinite(n) && n >= 0.5 && n <= 10) {
+                        const next = { ...settings, insulinSensitivity: n };
+                        setSettings(next);
+                        void saveAppSettings(next);
+                      }
+                    }}
+                  />
+                </View>
+                <View style={{ flex: 1, gap: 4 }}>
+                  <Text style={styles.mutedSmall}>DIA (часов)</Text>
+                  <TextInput
+                    style={styles.input}
+                    keyboardType="decimal-pad"
+                    value={String(settings.insulinDurationHours)}
+                    placeholder="4"
+                    placeholderTextColor="#64748B"
+                    onChangeText={(val) => {
+                      const n = Number(val.replace(',', '.'));
+                      if (Number.isFinite(n) && n >= 2 && n <= 8) {
+                        const next = { ...settings, insulinDurationHours: n };
+                        setSettings(next);
+                        void saveAppSettings(next);
+                      }
+                    }}
+                  />
+                </View>
               </View>
+            </View>
+
+            <View style={styles.card}>
               <Text style={styles.cardTitle}>Ключи ИИ (expo-secure-store)</Text>
-              <Text style={styles.muted}>
+              <Text style={styles.mutedSmall}>
                 Gemini и OpenRouter поддерживают фото; Mistral Small и Groq — бесплатные текстовые модели, проверяющие вывод по фото.
               </Text>
               {([
@@ -1227,7 +2086,7 @@ export default function App() {
                 />
               ))}
               <Pressable
-                style={styles.btnDanger}
+                style={styles.btnDangerOutline}
                 onPress={() =>
                   void (async () => {
                     await clearCgmHistory();
@@ -1235,7 +2094,7 @@ export default function App() {
                   })()
                 }
               >
-                <Text style={styles.btnText}>Очистить историю SQLite</Text>
+                <Text style={styles.btnDangerOutlineText}>Очистить историю SQLite</Text>
               </Pressable>
             </View>
 
@@ -1248,7 +2107,7 @@ export default function App() {
                 '4. «Открытая веб служба» оставьте ВЫКЛ (галочка снята), если оба приложения на одном смартфоне. Если всё же включите — обязательно задайте «Secret веб-службы xDrip+».',
                 '5. «Локальная трансляция данных» (для NightWatch) и «API службы трансляции» для SiDrip не обязательны. «Включить IoB сообщения в API» можно оставить ВКЛ.',
                 '6. В настройках батареи Android для xDrip+ и SiDrip выберите «Без ограничений», чтобы система не усыпляла сервер в фоне.',
-                '7. В SiDrip оставьте http://127.0.0.1:17580 и нажмите «Обновить» (или импортируйте JSON / ZIP / SQLite во вкладке «История»).',
+                '7. В SiDrip оставьте http://127.0.0.1:17580 и нажмите «Обновить CGM» (или импортируйте JSON / ZIP / SQLite во вкладке «История»).',
               ].map((line) => (
                 <Text key={line} style={styles.muted}>{line}</Text>
               ))}
@@ -1301,95 +2160,422 @@ export default function App() {
         {([
           ['home', 'Обзор'],
           ['history', 'История'],
-          ['ai', 'ИИ'],
+          ['ai', 'ИИ-анализ'],
           ['settings', 'Настройки'],
-        ] as const).map(([id, label]) => (
-          <Pressable key={id} style={styles.tabBtn} onPress={() => setTab(id)}>
-            <Text style={[styles.tabText, tab === id && styles.tabActive]}>{label}</Text>
-          </Pressable>
-        ))}
+        ] as const).map(([id, label]) => {
+          const active = tab === id;
+          return (
+            <Pressable key={id} style={styles.tabBtn} onPress={() => setTab(id)}>
+              {active && <View style={styles.tabIndicator} />}
+              <Text style={[styles.tabText, active && styles.tabActive]}>{label}</Text>
+            </Pressable>
+          );
+        })}
       </View>
     </SafeAreaView>
   );
 }
 
-const topInset = Platform.OS === 'android' ? Math.max(StatusBar.currentHeight ?? 28, 28) + 8 : 12;
+const topInset = Platform.OS === 'android' ? Math.max(StatusBar.currentHeight ?? 28, 28) + 4 : 8;
 
 const styles = StyleSheet.create({
-  safe: { flex: 1, backgroundColor: '#0F172A', paddingTop: topInset },
-  container: { padding: 16, gap: 14, paddingBottom: 80 },
-  header: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  brand: { color: '#F8FAFC', fontSize: 20, fontWeight: '800' },
-  badge: { color: '#94A3B8', fontSize: 12 },
-  card: { backgroundColor: '#1E293B', borderRadius: 16, padding: 16, gap: 10, borderWidth: 1, borderColor: '#334155' },
-  insulinCard: { backgroundColor: '#1E1B4B', borderRadius: 16, padding: 16, gap: 10, borderWidth: 1, borderColor: '#6D28D9' },
-  mealCard: { backgroundColor: '#271A0A', borderRadius: 16, padding: 16, gap: 10, borderWidth: 1, borderColor: '#D97706' },
-  cardTitle: { color: '#F8FAFC', fontSize: 14, fontWeight: '700' },
-  muted: { color: '#94A3B8', fontSize: 12, lineHeight: 17 },
-  heroRow: { flexDirection: 'row', alignItems: 'baseline', gap: 8 },
-  bigVal: { fontSize: 48, fontWeight: '800' },
-  unit: { color: '#94A3B8', fontSize: 14 },
-  errText: { color: '#FCA5A5', fontSize: 12 },
-  chartBox: { height: CHART_H, backgroundColor: '#0F172A', borderRadius: 12, borderWidth: 1, borderColor: '#334155', position: 'relative', overflow: 'hidden', paddingHorizontal: 6 },
-  line: { position: 'absolute', left: 0, right: 0, borderTopWidth: 1, borderStyle: 'dashed' },
-  dotsRow: { flex: 1, flexDirection: 'row', alignItems: 'flex-end' },
-  slot: { flex: 1, height: '100%', alignItems: 'center', position: 'relative' },
-  dot: { position: 'absolute', width: 5, height: 5, borderRadius: 3 },
-  baseDot: { position: 'absolute', width: 3, height: 3, borderRadius: 2, backgroundColor: '#64748B' },
-  predDot: { position: 'absolute', width: 4, height: 4, borderRadius: 2, backgroundColor: '#FBBF24' },
-  predRow: { flexDirection: 'row', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 },
-  predChip: { color: '#F8FAFC', fontSize: 12, fontWeight: '700' },
-  row: { flexDirection: 'row', gap: 8, alignItems: 'center' },
-  agoChip: { flex: 1, backgroundColor: '#0F172A', borderWidth: 1, borderColor: '#475569', borderRadius: 8, paddingVertical: 8, alignItems: 'center' },
-  agoChipActive: { backgroundColor: '#6D28D9', borderColor: '#A78BFA' },
-  mealChipActive: { backgroundColor: '#B45309', borderColor: '#FBBF24' },
-  agoText: { color: '#F8FAFC', fontSize: 12, fontWeight: '600' },
-  insVal: { color: '#C4B5FD', fontSize: 13, fontWeight: '700' },
-  mealVal: { color: '#FCD34D', fontSize: 13, fontWeight: '700' },
-  input: { flex: 1, backgroundColor: '#0F172A', color: '#F8FAFC', borderWidth: 1, borderColor: '#334155', borderRadius: 10, paddingHorizontal: 12, paddingVertical: 10, fontSize: 14 },
-  histRow: { flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 6, borderBottomWidth: 1, borderBottomColor: '#334155' },
-  histVal: { color: '#34D399', fontSize: 13, fontWeight: '700' },
-  aiCard: { backgroundColor: '#0F172A', borderRadius: 10, padding: 12, gap: 6, borderWidth: 1, borderColor: '#334155' },
-  dialogWrap: { marginTop: 8, paddingTop: 8, borderTopWidth: 1, borderTopColor: '#334155', gap: 6 },
-  thinkingRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 4 },
-  aiRiseBox: { marginTop: 6, padding: 10, borderRadius: 10, backgroundColor: '#271A0A', borderWidth: 1, borderColor: '#B45309', gap: 8 },
-  aiRiseTitle: { color: '#FCD34D', fontSize: 12, fontWeight: '700' },
-  aiRiseBtn: { backgroundColor: '#B45309', padding: 10, borderRadius: 8, alignItems: 'center' },
-  msgBubble: { borderRadius: 10, padding: 8, gap: 2 },
-  msgUser: { backgroundColor: '#0C4A6E', marginLeft: 20 },
-  msgBot: { backgroundColor: '#1E293B', marginRight: 20 },
-  msgAuthor: { color: '#94A3B8', fontSize: 10, fontWeight: '700' },
-  msgText: { color: '#F8FAFC', fontSize: 12, lineHeight: 17 },
-  btnDark: { backgroundColor: '#334155', padding: 12, borderRadius: 10, alignItems: 'center' },
-  btnInsulin: { backgroundColor: '#6D28D9', padding: 12, paddingHorizontal: 10, borderRadius: 10, alignItems: 'center' },
-  btnMeal: { backgroundColor: '#D97706', padding: 12, paddingHorizontal: 10, borderRadius: 10, alignItems: 'center' },
-  btnPrimary: { backgroundColor: '#059669', padding: 12, paddingHorizontal: 16, borderRadius: 10, alignItems: 'center' },
-  btnAccent: { backgroundColor: '#1D4ED8', padding: 12, paddingHorizontal: 16, borderRadius: 10, alignItems: 'center' },
-  btnDanger: { backgroundColor: '#991B1B', padding: 12, borderRadius: 10, alignItems: 'center' },
-  btnRule15: { backgroundColor: '#DC2626', padding: 12, borderRadius: 10, alignItems: 'center' },
-  btnText: { color: '#F8FAFC', fontWeight: '700', fontSize: 13 },
-  staleBanner: { backgroundColor: '#451A03', borderWidth: 1, borderColor: '#D97706', borderRadius: 12, padding: 12 },
-  staleText: { color: '#FDE68A', fontSize: 12, fontWeight: '600', lineHeight: 17 },
-  rule15Card: { backgroundColor: '#3B0A0A', borderRadius: 16, padding: 14, gap: 8, borderWidth: 1, borderColor: '#EF4444' },
-  rule15Title: { color: '#FECACA', fontSize: 14, fontWeight: '800' },
-  timerBadge: { flex: 1, backgroundColor: '#7F1D1D', borderRadius: 10, paddingVertical: 10, paddingHorizontal: 12, alignItems: 'center' },
-  timerText: { color: '#FEE2E2', fontSize: 13, fontWeight: '800' },
-  tirBar: { flexDirection: 'row', height: 12, borderRadius: 6, overflow: 'hidden', backgroundColor: '#0F172A', gap: 1 },
+  safe: { flex: 1, backgroundColor: '#0B0F17', paddingTop: topInset },
+  topBar: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingHorizontal: 16,
+    paddingVertical: 11,
+    borderBottomWidth: 1,
+    borderBottomColor: '#1E293B',
+    backgroundColor: '#0B0F17',
+  },
+  topBrandWrap: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  brandDot: { width: 8, height: 8, borderRadius: 4, backgroundColor: '#38BDF8' },
+  brand: { fontFamily: FONT_MEDIUM, color: '#F8FAFC', fontSize: 17, fontWeight: '700', letterSpacing: -0.2 },
+  brandSub: { fontFamily: FONT_SANS, color: '#64748B', fontSize: 12 },
+  statusChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 999,
+    backgroundColor: '#111827',
+    borderWidth: 1,
+    borderColor: '#1E293B',
+  },
+  statusDot: { width: 6, height: 6, borderRadius: 3 },
+  statusChipText: { fontFamily: FONT_MONO, fontVariant: ['tabular-nums'], color: '#CBD5E1', fontSize: 11 },
+
+  container: { padding: 14, gap: 12, paddingBottom: 28 },
+  card: {
+    backgroundColor: '#111827',
+    borderRadius: 16,
+    padding: 15,
+    gap: 11,
+    borderWidth: 1,
+    borderColor: '#1E293B',
+  },
+  pollCard: {
+    backgroundColor: '#111827',
+    borderRadius: 16,
+    padding: 14,
+    gap: 8,
+    borderWidth: 1,
+    borderColor: '#1E293B',
+  },
+  pollTop: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 },
+  pollTitle: { fontFamily: FONT_MEDIUM, color: '#F8FAFC', fontSize: 13, fontWeight: '600' },
+  pollUrl: { fontFamily: FONT_MONO, color: '#64748B', fontSize: 11 },
+  pollOkText: { fontFamily: FONT_SANS, color: '#34D399', fontSize: 11.5 },
+  pollErrBox: {
+    backgroundColor: '#2B0D14',
+    borderWidth: 1,
+    borderColor: '#7F1D1D',
+    borderRadius: 10,
+    padding: 9,
+  },
+  insulinCard: {
+    backgroundColor: '#111827',
+    borderRadius: 16,
+    padding: 15,
+    gap: 10,
+    borderWidth: 1,
+    borderColor: '#5B21B6',
+  },
+  mealCard: {
+    backgroundColor: '#111827',
+    borderRadius: 16,
+    padding: 15,
+    gap: 10,
+    borderWidth: 1,
+    borderColor: '#92400E',
+  },
+  drawerHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  cardHeaderRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 },
+  cardTitle: { fontFamily: FONT_MEDIUM, color: '#F8FAFC', fontSize: 14, fontWeight: '600' },
+  muted: { fontFamily: FONT_SANS, color: '#94A3B8', fontSize: 12, lineHeight: 17 },
+  mutedSmall: { fontFamily: FONT_SANS, color: '#94A3B8', fontSize: 11, lineHeight: 15 },
+  monoSmall: { fontFamily: FONT_MONO, fontVariant: ['tabular-nums'], color: '#94A3B8', fontSize: 11 },
+  monoSmallBold: { fontFamily: FONT_MONO, fontVariant: ['tabular-nums'], color: '#F8FAFC', fontSize: 11.5, fontWeight: '700' },
+  errText: { fontFamily: FONT_SANS, color: '#FCA5A5', fontSize: 11.5, lineHeight: 16 },
+
+  heroMetaRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 },
+  heroMainRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 },
+  heroValWrap: { flexDirection: 'row', alignItems: 'baseline', gap: 6 },
+  bigVal: {
+    fontFamily: FONT_MONO,
+    fontVariant: ['tabular-nums'],
+    fontSize: 48,
+    fontWeight: '700',
+    letterSpacing: -1.5,
+    includeFontPadding: false,
+  },
+  unit: { fontFamily: FONT_SANS, color: '#94A3B8', fontSize: 13 },
+  heroFooter: { borderTopWidth: 1, borderTopColor: '#1E293B', paddingTop: 11, gap: 10 },
+  heroStatusRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  heroStatusText: { fontFamily: FONT_MEDIUM, fontSize: 12.5, fontWeight: '600' },
+
+  actionsGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 7 },
+  actionBtn: {
+    flexGrow: 1,
+    minWidth: '22%',
+    paddingVertical: 9,
+    paddingHorizontal: 10,
+    borderRadius: 9,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1,
+  },
+  actionBtnText: { fontFamily: FONT_MEDIUM, fontSize: 12, fontWeight: '600' },
+  actionBtnInsulin: { borderColor: '#4C1D95', backgroundColor: '#18132B' },
+  actionBtnInsulinActive: { borderColor: '#7C3AED', backgroundColor: '#6D28D9' },
+  actionBtnMeal: { borderColor: '#78350F', backgroundColor: '#21180B' },
+  actionBtnMealActive: { borderColor: '#F59E0B', backgroundColor: '#D97706' },
+  actionBtnOutline: { borderColor: '#334155', backgroundColor: '#0F172A' },
+  actionBtnOutlineActive: { borderColor: '#64748B', backgroundColor: '#1E293B' },
+  actionBtnOutlineText: { fontFamily: FONT_MEDIUM, fontSize: 12, color: '#E2E8F0', fontWeight: '500' },
+  actionBtnSky: { borderColor: '#0284C7', backgroundColor: '#0284C7' },
+  actionBtnSkyText: { fontFamily: FONT_MEDIUM, fontSize: 12, color: '#FFFFFF', fontWeight: '600' },
+
+  btnRefreshLight: {
+    backgroundColor: '#F1F5F9',
+    paddingVertical: 9,
+    paddingHorizontal: 12,
+    borderRadius: 9,
+    alignItems: 'center',
+    justifyContent: 'center',
+    minWidth: 106,
+  },
+  btnRefreshLightText: { fontFamily: FONT_MEDIUM, color: '#0B0F17', fontSize: 12, fontWeight: '700' },
+  btnOutline: {
+    backgroundColor: '#0F172A',
+    borderWidth: 1,
+    borderColor: '#334155',
+    paddingVertical: 10,
+    paddingHorizontal: 13,
+    borderRadius: 9,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  btnOutlineText: { fontFamily: FONT_MEDIUM, color: '#E2E8F0', fontSize: 12, fontWeight: '600' },
+  btnSkySolid: {
+    backgroundColor: '#0284C7',
+    paddingVertical: 10,
+    paddingHorizontal: 14,
+    borderRadius: 9,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  btnInsulinSolid: {
+    backgroundColor: '#7C3AED',
+    paddingVertical: 10,
+    paddingHorizontal: 14,
+    borderRadius: 9,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  btnMealSolid: {
+    backgroundColor: '#D97706',
+    paddingVertical: 10,
+    paddingHorizontal: 14,
+    borderRadius: 9,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  btnDangerOutline: {
+    borderWidth: 1,
+    borderColor: '#7F1D1D',
+    backgroundColor: '#2B0D14',
+    paddingVertical: 10,
+    borderRadius: 9,
+    alignItems: 'center',
+  },
+  btnDangerOutlineText: { fontFamily: FONT_MEDIUM, color: '#FCA5A5', fontSize: 12, fontWeight: '600' },
+  btnRule15: { backgroundColor: '#DC2626', paddingVertical: 11, borderRadius: 9, alignItems: 'center' },
+  btnSolidText: { fontFamily: FONT_MEDIUM, color: '#FFFFFF', fontSize: 12.5, fontWeight: '600' },
+
+  segBar: {
+    flexDirection: 'row',
+    backgroundColor: '#0B0F17',
+    borderRadius: 9,
+    padding: 3,
+    gap: 3,
+    borderWidth: 1,
+    borderColor: '#1E293B',
+  },
+  segItem: { flex: 1, paddingVertical: 6.5, borderRadius: 6, alignItems: 'center' },
+  segItemActiveViolet: { backgroundColor: '#5B21B6' },
+  segItemActiveAmber: { backgroundColor: '#B45309' },
+  segText: { fontFamily: FONT_MEDIUM, color: '#94A3B8', fontSize: 11.5 },
+  segTextActive: { color: '#FFFFFF', fontWeight: '600' },
+
+  chartControls: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 },
+  windowSeg: {
+    flexDirection: 'row',
+    backgroundColor: '#0B0F17',
+    borderRadius: 8,
+    padding: 2,
+    borderWidth: 1,
+    borderColor: '#1E293B',
+  },
+  windowBtn: { paddingHorizontal: 8, paddingVertical: 4.5, borderRadius: 6 },
+  windowBtnActive: { backgroundColor: '#1E293B' },
+  windowBtnText: { fontFamily: FONT_MONO, color: '#64748B', fontSize: 11 },
+  windowBtnTextActive: { color: '#F8FAFC', fontWeight: '700' },
+  ctrlChip: {
+    paddingHorizontal: 9,
+    paddingVertical: 5,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: '#1E293B',
+    backgroundColor: '#0B0F17',
+  },
+  ctrlChipSky: { borderColor: '#0284C7', backgroundColor: '#082334' },
+  ctrlChipText: { fontFamily: FONT_MEDIUM, color: '#94A3B8', fontSize: 11 },
+
+  chartOuter: { flexDirection: 'row', height: CHART_H, alignItems: 'stretch' },
+  yAxis: { width: Y_AXIS_W, height: CHART_H, position: 'relative' },
+  yAxisAgp: { width: Y_AXIS_W, height: AGP_H, position: 'relative' },
+  axisTickText: {
+    position: 'absolute',
+    right: 6,
+    fontFamily: FONT_MONO,
+    fontVariant: ['tabular-nums'],
+    fontSize: 9.5,
+    color: '#64748B',
+  },
+  chartCanvas: {
+    flex: 1,
+    height: CHART_H,
+    backgroundColor: '#0B0F17',
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: '#1E293B',
+    position: 'relative',
+    overflow: 'hidden',
+  },
+  gridLine: { position: 'absolute', left: 0, right: 0, height: 1, backgroundColor: '#162032' },
+  targetBand: { position: 'absolute', left: 0, right: 0, backgroundColor: 'rgba(16, 185, 129, 0.10)' },
+  targetLine: { position: 'absolute', left: 0, right: 0, borderTopWidth: 1, borderStyle: 'dashed' },
+  futureZone: { position: 'absolute', top: 0, bottom: 0, backgroundColor: 'rgba(56, 189, 248, 0.04)' },
+  nowDivider: { position: 'absolute', top: 0, bottom: 0, borderLeftWidth: 1, borderStyle: 'dashed', borderColor: '#334155' },
+  nowLabel: {
+    position: 'absolute',
+    top: 4,
+    fontFamily: FONT_MONO,
+    fontSize: 9,
+    color: '#64748B',
+  },
+  eventLine: { position: 'absolute', top: 14, bottom: 0, borderLeftWidth: 1, borderStyle: 'dashed', opacity: 0.7 },
+  eventLabel: { fontFamily: FONT_MONO, fontSize: 8.5, marginLeft: 2, marginTop: -12 },
+  sparseDot: { position: 'absolute', width: 4, height: 4, borderRadius: 2, backgroundColor: '#38BDF8', opacity: 0.85 },
+  currentHalo: {
+    position: 'absolute',
+    width: 18,
+    height: 18,
+    borderRadius: 9,
+    borderWidth: 1.5,
+    backgroundColor: 'rgba(11, 15, 23, 0.55)',
+    opacity: 0.45,
+  },
+  currentDot: {
+    position: 'absolute',
+    width: 9,
+    height: 9,
+    borderRadius: 4.5,
+    borderWidth: 1.5,
+    borderColor: '#0B0F17',
+  },
+  xAxisRow: { flexDirection: 'row', height: 14, marginTop: -4 },
+  xAxisLabelsWrap: { flex: 1, position: 'relative' },
+  axisTickTextBottom: { position: 'absolute', fontFamily: FONT_MONO, fontVariant: ['tabular-nums'], fontSize: 9.5 },
+
+  forecastSection: { borderTopWidth: 1, borderTopColor: '#1E293B', paddingTop: 11, gap: 9 },
+  forecastBanner: { borderRadius: 10, paddingHorizontal: 11, paddingVertical: 9, borderWidth: 1 },
+  forecastBannerNeutral: { backgroundColor: '#0F172A', borderColor: '#1E293B' },
+  forecastBannerLow: { backgroundColor: '#2B0D14', borderColor: '#7F1D1D' },
+  forecastBannerHigh: { backgroundColor: '#271A0A', borderColor: '#78350F' },
+  forecastBannerText: { fontFamily: FONT_SANS, fontSize: 12, lineHeight: 17 },
+  milestoneGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 7 },
+  milestoneCard: {
+    flex: 1,
+    minWidth: '28%',
+    backgroundColor: '#0B0F17',
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: '#1E293B',
+    padding: 9,
+    gap: 2,
+  },
+  milestoneLabel: { fontFamily: FONT_SANS, color: '#64748B', fontSize: 10 },
+  milestoneVal: { fontFamily: FONT_MONO, fontVariant: ['tabular-nums'], color: '#F8FAFC', fontSize: 15, fontWeight: '700' },
+  milestoneUnit: { fontFamily: FONT_SANS, color: '#64748B', fontSize: 9.5, fontWeight: '400' },
+  milestoneRange: { fontFamily: FONT_MONO, fontVariant: ['tabular-nums'], color: '#64748B', fontSize: 10 },
+
+  tirBar: { flexDirection: 'row', height: 11, borderRadius: 6, overflow: 'hidden', backgroundColor: '#0B0F17', gap: 1 },
   tirSeg: { height: '100%' },
-  tirChip: { fontSize: 11, fontWeight: '700' },
-  agpWrap: { flexDirection: 'row', height: 92, alignItems: 'flex-end', gap: 4, paddingTop: 4 },
-  agpCol: { flex: 1, height: '100%', alignItems: 'center', justifyContent: 'flex-end', gap: 2 },
-  agpTrack: { flex: 1, width: '100%', justifyContent: 'flex-end', alignItems: 'center', backgroundColor: '#0F172A', borderRadius: 4, overflow: 'hidden' },
-  agpBar: { width: '100%', borderRadius: 3 },
-  agpVal: { color: '#CBD5E1', fontSize: 9, fontWeight: '700' },
-  agpLbl: { color: '#94A3B8', fontSize: 9 },
-  reportBox: { backgroundColor: '#0F172A', borderRadius: 10, padding: 10, borderWidth: 1, borderColor: '#334155' },
-  reportText: { color: '#E2E8F0', fontSize: 11, lineHeight: 16 },
-  faqItem: { paddingVertical: 8, borderTopWidth: 1, borderTopColor: '#334155', gap: 4 },
-  faqQ: { color: '#F8FAFC', fontSize: 12, fontWeight: '700' },
-  faqA: { color: '#94A3B8', fontSize: 12, lineHeight: 17 },
-  tabBar: { flexDirection: 'row', borderTopWidth: 1, borderTopColor: '#334155', backgroundColor: '#0F172A', paddingVertical: 8 },
-  tabBtn: { flex: 1, alignItems: 'center', paddingVertical: 8 },
-  tabText: { color: '#94A3B8', fontSize: 12, fontWeight: '600' },
+  tirGrid: { flexDirection: 'row', justifyContent: 'space-between', gap: 4 },
+  tirCell: { flex: 1, alignItems: 'center', gap: 2 },
+  tirLabelRow: { flexDirection: 'row', alignItems: 'center', gap: 3 },
+  tirDot: { width: 6, height: 6, borderRadius: 3 },
+  tirLbl: { fontFamily: FONT_SANS, color: '#94A3B8', fontSize: 9.5 },
+  tirVal: { fontFamily: FONT_MONO, fontVariant: ['tabular-nums'], color: '#F8FAFC', fontSize: 12.5, fontWeight: '700' },
+  tirGoal: { fontFamily: FONT_MONO, color: '#64748B', fontSize: 9 },
+
+  kpiRow: { flexDirection: 'row', gap: 7, paddingTop: 4 },
+  kpiTile: {
+    flex: 1,
+    backgroundColor: '#0B0F17',
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: '#1E293B',
+    paddingVertical: 9,
+    paddingHorizontal: 6,
+    alignItems: 'center',
+    gap: 2,
+  },
+  kpiLabel: { fontFamily: FONT_SANS, color: '#64748B', fontSize: 10 },
+  kpiVal: { fontFamily: FONT_MONO, fontVariant: ['tabular-nums'], color: '#F8FAFC', fontSize: 14, fontWeight: '700' },
+
+  agpOuter: { flexDirection: 'row', height: AGP_H },
+  agpCanvas: {
+    flex: 1,
+    height: AGP_H,
+    backgroundColor: '#0B0F17',
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: '#1E293B',
+    position: 'relative',
+    overflow: 'hidden',
+  },
+  agpLabelsRow: { flexDirection: 'row', marginTop: -5 },
+  agpLbl: { flex: 1, textAlign: 'center', fontFamily: FONT_MONO, color: '#64748B', fontSize: 9 },
+  agpLegend: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  legendItem: { flexDirection: 'row', alignItems: 'center', gap: 5 },
+  legendSwatch: { width: 12, borderRadius: 2 },
+  legendText: { fontFamily: FONT_SANS, color: '#94A3B8', fontSize: 10.5 },
+
+  row: { flexDirection: 'row', gap: 8, alignItems: 'center' },
+  insVal: { fontFamily: FONT_MONO, fontVariant: ['tabular-nums'], color: '#C4B5FD', fontSize: 12.5, fontWeight: '700' },
+  mealVal: { fontFamily: FONT_MONO, fontVariant: ['tabular-nums'], color: '#FCD34D', fontSize: 12.5, fontWeight: '700' },
+  input: {
+    flex: 1,
+    backgroundColor: '#0B0F17',
+    color: '#F8FAFC',
+    fontFamily: FONT_SANS,
+    borderWidth: 1,
+    borderColor: '#1E293B',
+    borderRadius: 9,
+    paddingHorizontal: 11,
+    paddingVertical: 9.5,
+    fontSize: 13.5,
+  },
+  listRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingVertical: 7,
+    borderBottomWidth: 1,
+    borderBottomColor: '#1E293B',
+    gap: 8,
+  },
+  histVal: { fontFamily: FONT_MONO, fontVariant: ['tabular-nums'], fontSize: 13, fontWeight: '700' },
+  aiCard: { backgroundColor: '#0B0F17', borderRadius: 12, padding: 12, gap: 7, borderWidth: 1, borderColor: '#1E293B' },
+  dialogWrap: { marginTop: 6, paddingTop: 8, borderTopWidth: 1, borderTopColor: '#1E293B', gap: 7 },
+  thinkingRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 4 },
+  aiRiseBox: { marginTop: 4, padding: 10, borderRadius: 10, backgroundColor: '#1A140B', borderWidth: 1, borderColor: '#78350F', gap: 8 },
+  aiRiseTitle: { fontFamily: FONT_MEDIUM, color: '#FCD34D', fontSize: 12, fontWeight: '600' },
+  msgBubble: { borderRadius: 10, padding: 9, gap: 2 },
+  msgUser: { backgroundColor: '#082334', borderWidth: 1, borderColor: '#0C4A6E', marginLeft: 20 },
+  msgBot: { backgroundColor: '#111827', borderWidth: 1, borderColor: '#1E293B', marginRight: 20 },
+  msgAuthor: { fontFamily: FONT_MEDIUM, color: '#94A3B8', fontSize: 10 },
+  msgText: { fontFamily: FONT_SANS, color: '#E2E8F0', fontSize: 12, lineHeight: 17 },
+
+  staleBanner: { backgroundColor: '#271A0A', borderWidth: 1, borderColor: '#92400E', borderRadius: 12, padding: 11 },
+  staleText: { fontFamily: FONT_SANS, color: '#FDE68A', fontSize: 12, lineHeight: 17 },
+  rule15Card: { backgroundColor: '#2B0D14', borderRadius: 16, padding: 14, gap: 8, borderWidth: 1, borderColor: '#9F1239' },
+  rule15Title: { fontFamily: FONT_MEDIUM, color: '#FECACA', fontSize: 13.5, fontWeight: '700' },
+  rule15Desc: { fontFamily: FONT_SANS, color: '#FDA4AF', fontSize: 12, lineHeight: 17 },
+  timerBadge: { flex: 1, backgroundColor: '#7F1D1D', borderRadius: 9, paddingVertical: 10, paddingHorizontal: 11, alignItems: 'center' },
+  timerText: { fontFamily: FONT_MONO, fontVariant: ['tabular-nums'], color: '#FEE2E2', fontSize: 12.5, fontWeight: '700' },
+
+  reportBox: { backgroundColor: '#0B0F17', borderRadius: 10, padding: 10, borderWidth: 1, borderColor: '#1E293B', gap: 4 },
+  reportText: { fontFamily: FONT_MONO, color: '#CBD5E1', fontSize: 11, lineHeight: 16 },
+  faqItem: { paddingVertical: 9, borderTopWidth: 1, borderTopColor: '#1E293B', gap: 4 },
+  faqQ: { fontFamily: FONT_MEDIUM, color: '#F8FAFC', fontSize: 12, fontWeight: '600' },
+  faqA: { fontFamily: FONT_SANS, color: '#94A3B8', fontSize: 12, lineHeight: 17 },
+
+  tabBar: {
+    flexDirection: 'row',
+    borderTopWidth: 1,
+    borderTopColor: '#1E293B',
+    backgroundColor: '#0B0F17',
+    paddingBottom: Platform.OS === 'ios' ? 8 : 4,
+  },
+  tabBtn: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingVertical: 12, position: 'relative' },
+  tabIndicator: { position: 'absolute', top: 0, left: '22%', right: '22%', height: 2, backgroundColor: '#38BDF8', borderBottomLeftRadius: 2, borderBottomRightRadius: 2 },
+  tabText: { fontFamily: FONT_MEDIUM, color: '#64748B', fontSize: 12, fontWeight: '600' },
   tabActive: { color: '#38BDF8' },
 });
