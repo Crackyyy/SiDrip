@@ -4,6 +4,7 @@ import {
   AppState,
   AppStateStatus,
   LayoutChangeEvent,
+  Linking,
   Platform,
   Pressable,
   SafeAreaView,
@@ -233,6 +234,7 @@ export default function App() {
   const [hypoTimerEndTs, setHypoTimerEndTs] = useState<number | null>(null);
   const [nowTs, setNowTs] = useState<number>(() => Date.now());
   const [showReportPreview, setShowReportPreview] = useState(false);
+  const [openKeyGuide, setOpenKeyGuide] = useState<string | null>(null);
   const [openFaq, setOpenFaq] = useState<number | null>(0);
   const [xdripTestBusy, setXdripTestBusy] = useState(false);
   const [xdripTestResult, setXdripTestResult] = useState<{ ok: boolean; text: string } | null>(null);
@@ -2416,6 +2418,98 @@ export default function App() {
             </View>
 
             <View style={styles.card}>
+              <Text maxFontSizeMultiplier={1.2} style={styles.cardTitle}>Памятка: как получить API-ключ к каждому ИИ</Text>
+              <Text maxFontSizeMultiplier={1.2} style={styles.mutedSmall}>
+                Нажмите на провайдера, чтобы открыть шаги. Один ключ OpenRouter подходит сразу для Qwen VL (фото) и openrouter/free (текст). Не передавайте ключи посторонним.
+              </Text>
+              {[
+                {
+                  id: 'gemini',
+                  title: 'Gemini (фото + текст)',
+                  url: 'https://aistudio.google.com/apikey',
+                  prefix: 'AIza...',
+                  note: 'Есть бесплатный тариф с лимитами (из РФ может понадобиться VPN).',
+                  steps: [
+                    '1. Откройте Google AI Studio и войдите в Google-аккаунт.',
+                    '2. Нажмите «Create API key».',
+                    '3. Выберите проект или создайте новый.',
+                    '4. Скопируйте ключ AIza... и вставьте в поле Gemini выше.',
+                  ],
+                },
+                {
+                  id: 'openrouter',
+                  title: 'OpenRouter (Qwen VL фото + Free текст)',
+                  url: 'https://openrouter.ai/keys',
+                  prefix: 'sk-or-v1-...',
+                  note: 'Один ключ работает без пополнения баланса для фото и бесплатного текста.',
+                  steps: [
+                    '1. Зарегистрируйтесь на openrouter.ai (Google, GitHub или email).',
+                    '2. Откройте раздел Keys в меню профиля.',
+                    '3. Нажмите «Create Key» и задайте имя (например, SiDrip).',
+                    '4. Сразу скопируйте sk-or-v1-... (показывается один раз) и вставьте выше.',
+                  ],
+                },
+                {
+                  id: 'mistral',
+                  title: 'Mistral Small (текст, проверка по фото)',
+                  url: 'https://console.mistral.ai/api-keys',
+                  prefix: 'строковый ключ',
+                  note: 'Бесплатный план Experiment / Free для проверки выводов по фото.',
+                  steps: [
+                    '1. Создайте аккаунт на console.mistral.ai.',
+                    '2. Выберите бесплатный план Experiment / Free.',
+                    '3. Перейдите в «API Keys» → «Create new key».',
+                    '4. Скопируйте ключ и вставьте в поле Mistral выше.',
+                  ],
+                },
+                {
+                  id: 'groq',
+                  title: 'Groq GPT-OSS 120B (быстрая текстовая проверка)',
+                  url: 'https://console.groq.com/keys',
+                  prefix: 'gsk_...',
+                  note: 'Бесплатный и очень быстрый тариф для перепроверки углеводов.',
+                  steps: [
+                    '1. Войдите в console.groq.com (Google, GitHub или email).',
+                    '2. Откройте «API Keys» → «Create API Key».',
+                    '3. Задайте имя (например, SiDrip) и нажмите «Submit».',
+                    '4. Скопируйте gsk_... (показывается один раз) и вставьте выше.',
+                  ],
+                },
+              ].map((item) => {
+                const isOpen = openKeyGuide === item.id;
+                return (
+                  <View key={item.id} style={styles.faqItem}>
+                    <Pressable onPress={() => setOpenKeyGuide(isOpen ? null : item.id)}>
+                      <Text maxFontSizeMultiplier={1.2} style={styles.faqQ}>
+                        {isOpen ? '▾ ' : '▸ '}{item.title}
+                      </Text>
+                    </Pressable>
+                    {isOpen && (
+                      <View style={styles.keyGuideBody}>
+                        <Text maxFontSizeMultiplier={1.2} style={styles.mutedSmall}>
+                          {item.note} Формат: {item.prefix}
+                        </Text>
+                        {item.steps.map((s) => (
+                          <Text key={s} maxFontSizeMultiplier={1.2} style={styles.keyGuideStep}>
+                            {s}
+                          </Text>
+                        ))}
+                        <Pressable
+                          style={styles.keyGuideLinkBtn}
+                          onPress={() => void Linking.openURL(item.url).catch(() => {})}
+                        >
+                          <Text maxFontSizeMultiplier={1.2} style={styles.keyGuideLinkText}>
+                            Открыть сайт
+                          </Text>
+                        </Pressable>
+                      </View>
+                    )}
+                  </View>
+                );
+              })}
+            </View>
+
+            <View style={styles.card}>
               <Text style={styles.cardTitle}>Памятка: как подключить xDrip+ к измерению</Text>
               {[
                 '1. Откройте xDrip+ на этом же телефоне и убедитесь, что источник данных активен (например, Li3) и приходят свежие замеры.',
@@ -2881,6 +2975,19 @@ const styles = StyleSheet.create({
   faqItem: { paddingVertical: 9, borderTopWidth: 1, borderTopColor: '#1E293B', gap: 4 },
   faqQ: { fontFamily: FONT_MEDIUM, color: '#F8FAFC', fontSize: 12, fontWeight: '600' },
   faqA: { fontFamily: FONT_SANS, color: '#94A3B8', fontSize: 12, lineHeight: 17 },
+  keyGuideBody: { gap: 5, marginTop: 4 },
+  keyGuideStep: { fontFamily: FONT_SANS, color: '#CBD5E1', fontSize: 12, lineHeight: 17 },
+  keyGuideLinkBtn: {
+    alignSelf: 'flex-start',
+    marginTop: 3,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: '#0284C7',
+    backgroundColor: '#082334',
+  },
+  keyGuideLinkText: { fontFamily: FONT_MEDIUM, color: '#38BDF8', fontSize: 12, fontWeight: '600' },
 
   tabBar: {
     flexDirection: 'row',
