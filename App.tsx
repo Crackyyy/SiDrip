@@ -51,6 +51,16 @@ import {
   saveAppSettings,
 } from './src/services/secureConfig';
 import { computeGlucoseForecast, parseAiPredictedRiseMmol } from './src/utils/glucoseForecast';
+import {
+  SavedMonthlyArchive,
+  buildMonthlyExportFromDb,
+  exportSavedArchiveToUserFolder,
+  getLast30DaysPeriod,
+  getPreviousMonthPeriod,
+  listMonthlyArchives,
+  saveBundleToUserFolder,
+  saveMonthlyArchiveInternal,
+} from './src/utils/monthlyReport';
 import { useResponsive } from './src/utils/responsive';
 import { XdripVectorDial } from './src/components/XdripVectorDial';
 import { ALL_AI_MODELS, TEXT_REVIEW_MODELS } from './src/config/visionModels';
@@ -234,6 +244,9 @@ export default function App() {
   const [hypoTimerEndTs, setHypoTimerEndTs] = useState<number | null>(null);
   const [nowTs, setNowTs] = useState<number>(() => Date.now());
   const [showReportPreview, setShowReportPreview] = useState(false);
+  const [monthlyArchives, setMonthlyArchives] = useState<SavedMonthlyArchive[]>([]);
+  const [monthlyBusy, setMonthlyBusy] = useState(false);
+  const [monthlyMsg, setMonthlyMsg] = useState<string | null>(null);
   const [openKeyGuide, setOpenKeyGuide] = useState<string | null>(null);
   const [openFaq, setOpenFaq] = useState<number | null>(0);
   const [xdripTestBusy, setXdripTestBusy] = useState(false);
@@ -243,21 +256,24 @@ export default function App() {
 
   const inFlightRef = useRef(false);
   const abortRef = useRef<AbortController | null>(null);
+  const autoMonthlyInFlightRef = useRef<string | null>(null);
   const appStateRef = useRef<AppStateStatus>((AppState.currentState as AppStateStatus | null | undefined) ?? 'active');
 
   useEffect(() => {
     void (async () => {
-      const [s, k, h, ins, meals] = await Promise.all([
+      const [s, k, h, ins, meals, archives] = await Promise.all([
         loadAppSettings(),
         loadApiKeys(),
         getCgmHistory(72),
         getRecentInsulinEntries(24),
         getRecentMealForecasts(24),
+        listMonthlyArchives(),
       ]);
       setSettings(s);
       setKeys(k);
       setInsulinEntries(ins);
       setMealEntries(meals);
+      setMonthlyArchives(archives);
       const last = h[h.length - 1] ?? null;
       const prev = h.length > 1 ? h[h.length - 2] : null;
       setSnap({
@@ -277,6 +293,45 @@ export default function App() {
       }
     })();
   }, []);
+
+  const checkAutoMonthlyExport = useCallback(async (cfg: AppSettings) => {
+    if (!cfg.autoMonthlyExportEnabled) return;
+    const now = new Date();
+    if (now.getDate() < cfg.autoMonthlyExportDay) return;
+    const prevMonth = getPreviousMonthPeriod(now.getTime());
+    if (cfg.lastAutoExportMonth === prevMonth.key) return;
+    if (autoMonthlyInFlightRef.current === prevMonth.key) return;
+    autoMonthlyInFlightRef.current = prevMonth.key;
+    try {
+      const bundle = await buildMonthlyExportFromDb({
+        period: prevMonth,
+        targetMinMmol: cfg.targetMinMmol,
+        targetMaxMmol: cfg.targetMaxMmol,
+      });
+      if (bundle.cgmCount === 0) return;
+      const savedUri = await saveMonthlyArchiveInternal(bundle.filename, bundle.zipBytes);
+      const nextCfg: AppSettings = {
+        ...cfg,
+        lastAutoExportMonth: prevMonth.key,
+        lastAutoExportPath: savedUri,
+      };
+      setSettings(nextCfg);
+      await saveAppSettings(nextCfg);
+      setMonthlyArchives(await listMonthlyArchives());
+      setMonthlyMsg(`Автоархив за ${prevMonth.label} готов: ${bundle.cgmCount} замеров CGM (${bundle.filename}).`);
+    } catch {
+      autoMonthlyInFlightRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    void checkAutoMonthlyExport(settings);
+  }, [
+    settings.autoMonthlyExportEnabled,
+    settings.autoMonthlyExportDay,
+    settings.lastAutoExportMonth,
+    checkAutoMonthlyExport,
+  ]);
 
   const refresh = useCallback(async () => {
     if (inFlightRef.current) return;
@@ -358,10 +413,13 @@ export default function App() {
       const isBg = nextState === 'background' || nextState === 'inactive';
       setBgPaused(isBg);
       if (isBg && abortRef.current) abortRef.current.abort();
-      if (wasBg && nextState === 'active') void refresh();
+      if (wasBg && nextState === 'active') {
+        void refresh();
+        void checkAutoMonthlyExport(settings);
+      }
     });
     return () => sub.remove();
-  }, [refresh]);
+  }, [refresh, checkAutoMonthlyExport, settings]);
 
   useEffect(() => {
     if (settings.dataSource !== 'direct_broadcast') return;
@@ -699,6 +757,67 @@ export default function App() {
       await Share.share({ message: buildReportText() });
     } catch {
       setShowReportPreview(true);
+    }
+  };
+
+  const handleExportMonthlyZip = async (mode: 'last30' | 'prevMonth') => {
+    if (monthlyBusy) return;
+    setMonthlyBusy(true);
+    setMonthlyMsg(null);
+    try {
+      const period = mode === 'last30' ? getLast30DaysPeriod() : getPreviousMonthPeriod();
+      const bundle = await buildMonthlyExportFromDb({
+        period,
+        targetMinMmol: settings.targetMinMmol,
+        targetMaxMmol: settings.targetMaxMmol,
+      });
+      if (bundle.cgmCount === 0) {
+        setMonthlyMsg(`За период «${period.label}» пока нет замеров CGM в базе SQLite.`);
+        return;
+      }
+      const savedUri = await saveMonthlyArchiveInternal(bundle.filename, bundle.zipBytes);
+      setMonthlyArchives(await listMonthlyArchives());
+      if (mode === 'prevMonth') {
+        const nextCfg: AppSettings = { ...settings, lastAutoExportMonth: period.key, lastAutoExportPath: savedUri };
+        setSettings(nextCfg);
+        await saveAppSettings(nextCfg);
+      }
+      const folderRes = await saveBundleToUserFolder(bundle.filename, bundle.zipBytes);
+      setMonthlyMsg(`${folderRes.message} (${bundle.cgmCount} замеров CGM, ${bundle.insulinCount} инъекций, ${bundle.mealCount} еды).`);
+    } catch (err) {
+      setMonthlyMsg(err instanceof Error ? err.message : 'Ошибка формирования ежемесячного архива.');
+    } finally {
+      setMonthlyBusy(false);
+    }
+  };
+
+  const handleShareMonthlySummary = async () => {
+    if (monthlyBusy) return;
+    setMonthlyBusy(true);
+    try {
+      const bundle = await buildMonthlyExportFromDb({
+        period: getLast30DaysPeriod(),
+        targetMinMmol: settings.targetMinMmol,
+        targetMaxMmol: settings.targetMaxMmol,
+      });
+      await Share.share({ message: bundle.summaryText });
+    } catch {
+      setMonthlyMsg('Не удалось открыть меню отправки.');
+    } finally {
+      setMonthlyBusy(false);
+    }
+  };
+
+  const handleExportSavedArchive = async (archive: SavedMonthlyArchive) => {
+    if (monthlyBusy) return;
+    setMonthlyBusy(true);
+    try {
+      const res = await exportSavedArchiveToUserFolder(archive);
+      setMonthlyMsg(res.message);
+    } catch (err) {
+      setMonthlyMsg(err instanceof Error ? err.message : 'Не удалось сохранить архив.');
+    } finally {
+      setMonthlyBusy(false);
     }
   };
 
@@ -1964,6 +2083,78 @@ export default function App() {
               {showReportPreview && clinicalStats.count > 0 && (
                 <View style={styles.reportBox}>
                   <Text style={styles.reportText}>{buildReportText()}</Text>
+                </View>
+              )}
+            </View>
+
+            <View style={[styles.card, dyn.card]}>
+              <Text maxFontSizeMultiplier={1.2} style={[styles.cardTitle, dyn.cardTitle]}>Ежемесячная выгрузка для врача</Text>
+              <Text maxFontSizeMultiplier={1.2} style={styles.mutedSmall}>
+                Полный ZIP-архив (сводка ATTD, все замеры CGM за месяц без обрезки, инсулин, еда, AGP CSV для Excel и JSON). Автоматически сохраняется в приложении в выбранный день каждого месяца.
+              </Text>
+              <View style={styles.row}>
+                <Pressable
+                  style={[styles.btnOutline, { flex: 1, borderColor: settings.autoMonthlyExportEnabled ? '#0284C7' : '#334155' }]}
+                  onPress={() => {
+                    const next = { ...settings, autoMonthlyExportEnabled: !settings.autoMonthlyExportEnabled };
+                    setSettings(next);
+                    void saveAppSettings(next);
+                  }}
+                >
+                  <Text maxFontSizeMultiplier={1.2} numberOfLines={1} adjustsFontSizeToFit style={[styles.btnOutlineText, settings.autoMonthlyExportEnabled && { color: '#38BDF8' }]}>
+                    {settings.autoMonthlyExportEnabled ? 'Автовыгрузка: ВКЛ' : 'Автовыгрузка: ВЫКЛ'}
+                  </Text>
+                </Pressable>
+              </View>
+              <Text maxFontSizeMultiplier={1.2} style={styles.mutedSmall}>Число месяца для автовыгрузки (прошлый месяц):</Text>
+              <View style={styles.segBar}>
+                {[1, 5, 10, 15, 20, 28].map((day) => (
+                  <Pressable
+                    key={day}
+                    onPress={() => {
+                      const next = { ...settings, autoMonthlyExportDay: day };
+                      setSettings(next);
+                      void saveAppSettings(next);
+                    }}
+                    style={[styles.segItem, settings.autoMonthlyExportDay === day && styles.segItemActiveViolet]}
+                  >
+                    <Text maxFontSizeMultiplier={1.15} style={[styles.segText, settings.autoMonthlyExportDay === day && styles.segTextActive]}>{day}</Text>
+                  </Pressable>
+                ))}
+              </View>
+              <Text maxFontSizeMultiplier={1.2} style={styles.monoSmall}>
+                Последняя автовыгрузка: {settings.lastAutoExportMonth || 'ожидает новый месяц'}
+              </Text>
+              <View style={{ gap: 8 }}>
+                <View style={styles.row}>
+                  <Pressable disabled={monthlyBusy} style={[styles.btnSkySolid, { flex: 1 }]} onPress={() => void handleExportMonthlyZip('last30')}>
+                    <Text maxFontSizeMultiplier={1.2} numberOfLines={1} adjustsFontSizeToFit style={styles.btnSolidText}>
+                      {monthlyBusy ? 'Сборка…' : 'За 30 дней (.zip)'}
+                    </Text>
+                  </Pressable>
+                  <Pressable disabled={monthlyBusy} style={[styles.btnOutline, { flex: 1 }]} onPress={() => void handleExportMonthlyZip('prevMonth')}>
+                    <Text maxFontSizeMultiplier={1.2} numberOfLines={1} adjustsFontSizeToFit style={styles.btnOutlineText}>Прошлый мес. (.zip)</Text>
+                  </Pressable>
+                </View>
+                <Pressable disabled={monthlyBusy} style={styles.btnOutline} onPress={() => void handleShareMonthlySummary()}>
+                  <Text maxFontSizeMultiplier={1.2} style={styles.btnOutlineText}>Отправить текстовую сводку (30 дн.)</Text>
+                </Pressable>
+              </View>
+              {monthlyMsg && <Text maxFontSizeMultiplier={1.2} style={styles.muted}>{monthlyMsg}</Text>}
+              {monthlyArchives.length > 0 && (
+                <View style={{ gap: 6, borderTopWidth: 1, borderTopColor: '#1E293B', paddingTop: 8 }}>
+                  <Text maxFontSizeMultiplier={1.2} style={styles.mutedSmall}>Сохранённые архивы на телефоне:</Text>
+                  {monthlyArchives.slice(0, 6).map((arch) => (
+                    <View key={arch.uri} style={styles.listRow}>
+                      <View style={{ flex: 1 }}>
+                        <Text maxFontSizeMultiplier={1.15} numberOfLines={1} style={styles.monoSmall}>{arch.name}</Text>
+                        <Text maxFontSizeMultiplier={1.1} style={styles.mutedSmall}>{arch.sizeKb} КБ</Text>
+                      </View>
+                      <Pressable disabled={monthlyBusy} style={styles.keyGuideLinkBtn} onPress={() => void handleExportSavedArchive(arch)}>
+                        <Text maxFontSizeMultiplier={1.15} style={styles.keyGuideLinkText}>В Загрузки</Text>
+                      </Pressable>
+                    </View>
+                  ))}
                 </View>
               )}
             </View>

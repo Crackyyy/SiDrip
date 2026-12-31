@@ -18,6 +18,10 @@ export interface AppSettings {
   pollIntervalSec: number;
   insulinSensitivity: number;
   insulinDurationHours: number;
+  autoMonthlyExportEnabled: boolean;
+  autoMonthlyExportDay: number;
+  lastAutoExportMonth: string;
+  lastAutoExportPath: string;
 }
 
 const KEYS = {
@@ -37,6 +41,10 @@ export const DEFAULT_SETTINGS: AppSettings = {
   pollIntervalSec: 15,
   insulinSensitivity: 2.0,
   insulinDurationHours: 4,
+  autoMonthlyExportEnabled: true,
+  autoMonthlyExportDay: 1,
+  lastAutoExportMonth: '',
+  lastAutoExportPath: '',
 };
 
 export async function loadApiKeys(): Promise<ApiKeysMap> {
@@ -77,6 +85,10 @@ export async function loadAppSettings(): Promise<AppSettings> {
       pollIntervalSec: Math.max(5, Number(p.pollIntervalSec) || DEFAULT_SETTINGS.pollIntervalSec),
       insulinSensitivity: Math.max(0.5, Math.min(10, Number(p.insulinSensitivity) || DEFAULT_SETTINGS.insulinSensitivity)),
       insulinDurationHours: Math.max(2, Math.min(8, Number(p.insulinDurationHours) || DEFAULT_SETTINGS.insulinDurationHours)),
+      autoMonthlyExportEnabled: typeof p.autoMonthlyExportEnabled === 'boolean' ? p.autoMonthlyExportEnabled : DEFAULT_SETTINGS.autoMonthlyExportEnabled,
+      autoMonthlyExportDay: Math.max(1, Math.min(28, Math.round(Number(p.autoMonthlyExportDay) || DEFAULT_SETTINGS.autoMonthlyExportDay))),
+      lastAutoExportMonth: typeof p.lastAutoExportMonth === 'string' && /^\d{4}-\d{2}$/.test(p.lastAutoExportMonth) ? p.lastAutoExportMonth : '',
+      lastAutoExportPath: typeof p.lastAutoExportPath === 'string' ? p.lastAutoExportPath : '',
     };
   } catch {
     return DEFAULT_SETTINGS;

@@ -357,6 +357,45 @@ export async function deleteMealForecast(id: string): Promise<void> {
   await db.runAsync('DELETE FROM meal_forecasts WHERE id = ?', [id]);
 }
 
+export async function getCgmEntriesInRange(fromTs: number, toTs: number): Promise<CgmPoint[]> {
+  const db = await getDb();
+  return db.getAllAsync<CgmPoint>(
+    'SELECT ts, mmol, direction, source FROM cgm_entries WHERE ts >= ? AND ts <= ? ORDER BY ts ASC',
+    [Math.round(fromTs), Math.round(toTs)]
+  );
+}
+
+export async function getInsulinEntriesInRange(fromTs: number, toTs: number): Promise<InsulinEntry[]> {
+  const db = await getDb();
+  return db.getAllAsync<InsulinEntry>(
+    'SELECT id, ts, units, note FROM insulin_entries WHERE ts >= ? AND ts <= ? ORDER BY ts ASC',
+    [Math.round(fromTs), Math.round(toTs)]
+  );
+}
+
+export async function getMealForecastsInRange(fromTs: number, toTs: number): Promise<MealForecastEntry[]> {
+  const db = await getDb();
+  const rows = await db.getAllAsync<{
+    id: string;
+    ts: number;
+    rise_mmol: number;
+    duration_min: number;
+    note: string;
+    source: string;
+  }>(
+    'SELECT id, ts, rise_mmol, duration_min, note, source FROM meal_forecasts WHERE ts >= ? AND ts <= ? ORDER BY ts ASC',
+    [Math.round(fromTs), Math.round(toTs)]
+  );
+  return rows.map((r) => ({
+    id: r.id,
+    ts: r.ts,
+    riseMmol: Number(r.rise_mmol),
+    durationMin: Number(r.duration_min),
+    note: r.note ?? '',
+    source: r.source === 'manual' ? 'manual' : 'ai',
+  }));
+}
+
 export async function importXdripExportFile(fileUri: string): Promise<{ imported: number; mode: string }> {
   const cacheBase = FileSystem.cacheDirectory ?? FileSystem.documentDirectory;
   if (!cacheBase) throw new Error('Файловый кэш недоступен.');
