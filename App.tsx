@@ -201,6 +201,7 @@ export default function App() {
   const [showInsulin, setShowInsulin] = useState(false);
   const [showMeal, setShowMeal] = useState(false);
   const [showManual, setShowManual] = useState(false);
+  const [showAdvanced, setShowAdvanced] = useState(false);
   const [windowHours, setWindowHours] = useState<number>(6);
   const [showForecast, setShowForecast] = useState<boolean>(true);
   const [chartFullScale, setChartFullScale] = useState<boolean>(false);
@@ -1233,9 +1234,22 @@ export default function App() {
           <Text maxFontSizeMultiplier={1.25} style={styles.brand}>SiDrip</Text>
           <Text maxFontSizeMultiplier={1.2} style={styles.brandSub}>Дневник CGM</Text>
         </View>
-        <View style={styles.statusChip}>
-          <View style={[styles.statusDot, { backgroundColor: bgPaused ? '#94A3B8' : snap.error ? '#F87171' : '#34D399' }]} />
-          <Text maxFontSizeMultiplier={1.2} style={styles.statusChipText}>{bgPaused ? 'Пауза' : `${settings.pollIntervalSec}с`}</Text>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+          <Pressable
+            disabled={refreshing}
+            style={[styles.statusChip, { paddingHorizontal: 10, paddingVertical: 5 }]}
+            onPress={() => void refresh()}
+          >
+            {refreshing ? (
+              <ActivityIndicator size="small" color="#38BDF8" />
+            ) : (
+              <Text maxFontSizeMultiplier={1.2} style={[styles.statusChipText, { color: '#7DD3FC', fontWeight: '700' }]}>↻ CGM</Text>
+            )}
+          </Pressable>
+          <View style={styles.statusChip}>
+            <View style={[styles.statusDot, { backgroundColor: bgPaused ? '#94A3B8' : snap.error ? '#F87171' : '#34D399' }]} />
+            <Text maxFontSizeMultiplier={1.2} style={styles.statusChipText}>{bgPaused ? 'Пауза' : `${settings.pollIntervalSec}с`}</Text>
+          </View>
         </View>
       </View>
 
@@ -1371,62 +1385,14 @@ export default function App() {
               </View>
             </View>
 
-            {/* Compact xDrip+ / Direct Broadcast Card */}
-            <View style={styles.pollCard}>
-              <View style={styles.pollTop}>
-                <View style={{ flex: 1, gap: 2 }}>
-                  <Text style={styles.pollTitle}>
-                    {settings.dataSource === 'direct_broadcast'
-                      ? 'Прямой приём (Broadcast)'
-                      : 'Локальный опрос xDrip+'}
-                  </Text>
-                  <Text style={styles.pollUrl} numberOfLines={1}>
-                    {settings.dataSource === 'direct_broadcast'
-                      ? 'SibiGlucoPro · без xDrip+'
-                      : settings.xdripUrl}
-                  </Text>
-                </View>
-                <Pressable disabled={refreshing} style={styles.btnRefreshLight} onPress={() => void refresh()}>
-                  {refreshing ? (
-                    <ActivityIndicator size="small" color="#0B0F17" />
-                  ) : (
-                    <Text style={styles.btnRefreshLightText}>
-                      {settings.dataSource === 'direct_broadcast' ? 'Обновить' : 'Обновить CGM'}
-                    </Text>
-                  )}
-                </Pressable>
+            {/* Show connection error banner on Home only when something actually fails */}
+            {(settings.dataSource === 'direct_broadcast' ? broadcastStatus.lastError : snap.error) && (
+              <View style={styles.pollErrBox}>
+                <Text maxFontSizeMultiplier={1.2} style={styles.errText}>
+                  {settings.dataSource === 'direct_broadcast' ? broadcastStatus.lastError : snap.error}
+                </Text>
               </View>
-              {settings.dataSource === 'direct_broadcast' ? (
-                broadcastStatus.lastError ? (
-                  <View style={styles.pollErrBox}>
-                    <Text style={styles.errText}>{broadcastStatus.lastError}</Text>
-                  </View>
-                ) : broadcastStatus.totalCount > 0 ? (
-                  <Text style={styles.pollOkText}>
-                    ✓ Пакетов: {broadcastStatus.totalCount} · {formatElapsed(broadcastStatus.lastReceivedAt, nowTs)}
-                    {broadcastStatus.recentActions ? ` · ${broadcastStatus.recentActions}` : ''}
-                  </Text>
-                ) : (
-                  <Text style={styles.mutedSmall}>
-                    {broadcastStatus.available
-                      ? 'Слушаю broadcast SibiGlucoPro / Librepatched / 640G / AAPS...'
-                      : 'Включено прямое чтение — нужен установленный APK (Android).'}
-                  </Text>
-                )
-              ) : snap.error ? (
-                <View style={styles.pollErrBox}>
-                  <Text style={styles.errText}>{snap.error}</Text>
-                </View>
-              ) : lastSyncOkTs ? (
-                <Text style={styles.pollOkText}>
-                  ✓ Синхронизировано · {formatElapsed(lastSyncOkTs, nowTs)} · записей: {snap.history.length}
-                </Text>
-              ) : (
-                <Text style={styles.mutedSmall}>
-                  Автоопрос каждые {settings.pollIntervalSec} с · пауза при сворачивании приложения
-                </Text>
-              )}
-            </View>
+            )}
 
             {showInsulin && (
               <View style={styles.insulinCard}>
@@ -1863,308 +1829,27 @@ export default function App() {
               )}
             </View>
 
-            {/* ATTD 5-tier TIR Card */}
-            {clinicalStats.count > 0 && (
-              <View style={styles.card}>
-                <View style={styles.cardHeaderRow}>
-                  <Text style={styles.cardTitle}>Диапазоны ATTD ({clinicalStats.daysSpan.toFixed(1)} дн.)</Text>
-                  <Text style={styles.monoSmall}>цель TIR ≥70%</Text>
-                </View>
-                <View style={styles.tirBar}>
-                  {clinicalStats.veryLowPct > 0 && <View style={[styles.tirSeg, { flex: clinicalStats.veryLowPct, backgroundColor: '#9F1239' }]} />}
-                  {clinicalStats.lowPct > 0 && <View style={[styles.tirSeg, { flex: clinicalStats.lowPct, backgroundColor: '#F43F5E' }]} />}
-                  {clinicalStats.inRangePct > 0 && <View style={[styles.tirSeg, { flex: clinicalStats.inRangePct, backgroundColor: '#10B981' }]} />}
-                  {clinicalStats.highPct > 0 && <View style={[styles.tirSeg, { flex: clinicalStats.highPct, backgroundColor: '#F59E0B' }]} />}
-                  {clinicalStats.veryHighPct > 0 && <View style={[styles.tirSeg, { flex: clinicalStats.veryHighPct, backgroundColor: '#EA580C' }]} />}
-                </View>
-
-                <View style={styles.tirGrid}>
-                  {[
-                    { key: 'vlow', color: '#9F1239', label: '<3.0', val: `${clinicalStats.veryLowPct}%`, goal: '<1%' },
-                    { key: 'low', color: '#F43F5E', label: settings.targetMinMmol > 3.0 ? `3.0–${(settings.targetMinMmol - 0.1).toFixed(1)}` : `<${settings.targetMinMmol.toFixed(1)}`, val: `${clinicalStats.lowPct}%`, goal: '<4%' },
-                    { key: 'tir', color: '#10B981', label: 'Норма', val: `${clinicalStats.inRangePct}%`, goal: '≥70%' },
-                    { key: 'high', color: '#F59E0B', label: `${(settings.targetMaxMmol + 0.1).toFixed(1)}–13.9`, val: `${clinicalStats.highPct}%`, goal: '<25%' },
-                    { key: 'vhigh', color: '#EA580C', label: '>13.9', val: `${clinicalStats.veryHighPct}%`, goal: '<5%' },
-                  ].map((item) => (
-                    <View key={item.key} style={styles.tirCell}>
-                      <View style={styles.tirLabelRow}>
-                        <View style={[styles.tirDot, { backgroundColor: item.color }]} />
-                        <Text maxFontSizeMultiplier={1.15} adjustsFontSizeToFit style={[styles.tirLbl, dyn.tirLbl]} numberOfLines={1}>{item.label}</Text>
-                      </View>
-                      <Text maxFontSizeMultiplier={1.2} adjustsFontSizeToFit numberOfLines={1} style={[styles.tirVal, dyn.tirVal]}>{item.val}</Text>
-                      <Text maxFontSizeMultiplier={1.15} style={styles.tirGoal}>{item.goal}</Text>
-                    </View>
-                  ))}
-                </View>
-
-                <View style={styles.kpiRow}>
-                  <View style={styles.kpiTile}>
-                    <Text maxFontSizeMultiplier={1.15} style={styles.kpiLabel}>Средняя</Text>
-                    <Text maxFontSizeMultiplier={1.2} adjustsFontSizeToFit numberOfLines={1} style={[styles.kpiVal, dyn.kpiVal]}>{clinicalStats.avg.toFixed(1)}</Text>
-                  </View>
-                  <View style={styles.kpiTile}>
-                    <Text maxFontSizeMultiplier={1.15} style={styles.kpiLabel}>GMI</Text>
-                    <Text maxFontSizeMultiplier={1.2} adjustsFontSizeToFit numberOfLines={1} style={[styles.kpiVal, dyn.kpiVal]}>{clinicalStats.gmi.toFixed(1)}%</Text>
-                  </View>
-                  <View style={styles.kpiTile}>
-                    <Text maxFontSizeMultiplier={1.15} style={styles.kpiLabel}>CV%</Text>
-                    <Text maxFontSizeMultiplier={1.2} adjustsFontSizeToFit numberOfLines={1} style={[styles.kpiVal, dyn.kpiVal, { color: clinicalStats.cv <= 36 ? '#34D399' : '#FBBF24' }]}>
-                      {clinicalStats.cv.toFixed(1)}%
-                    </Text>
-                  </View>
-                  <View style={styles.kpiTile}>
-                    <Text maxFontSizeMultiplier={1.15} style={styles.kpiLabel}>Гипо</Text>
-                    <Text maxFontSizeMultiplier={1.2} adjustsFontSizeToFit numberOfLines={1} style={[styles.kpiVal, dyn.kpiVal, { color: clinicalStats.hypoEpisodes > 0 ? '#F87171' : '#F8FAFC' }]}>
-                      {clinicalStats.hypoEpisodes}
-                    </Text>
-                  </View>
-                </View>
-                <Text style={styles.mutedSmall}>
-                  TITR (3.9–7.8): {clinicalStats.titrPct}% · GRI: {clinicalStats.griScore}/100 · LBGI {clinicalStats.lbgi.toFixed(1)} · HBGI {clinicalStats.hbgi.toFixed(1)}
-                </Text>
-              </View>
-            )}
-
-            {/* AGP 24h Percentile Band Profile */}
-            {clinicalStats.count >= 6 && (
-              <View style={[styles.card, dyn.card]}>
-                <View style={styles.cardHeaderRow}>
-                  <Text maxFontSizeMultiplier={1.25} style={[styles.cardTitle, dyn.cardTitle]}>Профиль AGP · 24 часа</Text>
-                  <Text maxFontSizeMultiplier={1.15} style={styles.monoSmall}>10–90% · 25–75% · p50</Text>
-                </View>
-
-                <View style={[styles.agpOuter, dyn.agpOuter]}>
-                  <View style={[styles.yAxisAgp, dyn.yAxisAgp]}>
-                    {agpModel.yTicks.map((tv, i) => (
-                      <Text
-                        key={`ay-${i}`}
-                        maxFontSizeMultiplier={1.15}
-                        style={[styles.axisTickText, { top: Math.max(0, Math.min(AGP_H - 13, agpModel.toY(tv) - 6)) }]}
-                      >
-                        {tv.toFixed(tv % 1 === 0 ? 0 : 1)}
-                      </Text>
-                    ))}
-                  </View>
-
-                  <View style={[styles.agpCanvas, dyn.agpCanvas]} onLayout={onAgpLayout}>
-                    <View
-                      style={[
-                        styles.targetBand,
-                        {
-                          top: agpModel.toY(settings.targetMaxMmol),
-                          height: Math.max(
-                            4,
-                            agpModel.toY(settings.targetMinMmol) - agpModel.toY(settings.targetMaxMmol)
-                          ),
-                        },
-                      ]}
-                    />
-                    <View style={[styles.targetLine, { top: agpModel.toY(settings.targetMaxMmol), borderColor: 'rgba(245, 158, 11, 0.7)' }]} />
-                    <View style={[styles.targetLine, { top: agpModel.toY(settings.targetMinMmol), borderColor: 'rgba(244, 63, 94, 0.75)' }]} />
-
-                    {clinicalStats.agpBlocks.map((b, i) => {
-                      if (!b.count) return null;
-                      const cx = (i + 0.5) * agpModel.colW;
-                      const outerW = Math.max(8, agpModel.colW * 0.78);
-                      const innerW = Math.max(6, agpModel.colW * 0.56);
-                      const y90 = agpModel.toY(b.p90);
-                      const y10 = agpModel.toY(b.p10);
-                      const y75 = agpModel.toY(b.p75);
-                      const y25 = agpModel.toY(b.p25);
-                      const y50 = agpModel.toY(b.p50);
-                      return (
-                        <React.Fragment key={b.label}>
-                          <View
-                            style={{
-                              position: 'absolute',
-                              left: cx - outerW / 2,
-                              width: outerW,
-                              top: y90,
-                              height: Math.max(3, y10 - y90),
-                              backgroundColor: 'rgba(56, 189, 248, 0.16)',
-                              borderRadius: 3,
-                            }}
-                          />
-                          <View
-                            style={{
-                              position: 'absolute',
-                              left: cx - innerW / 2,
-                              width: innerW,
-                              top: y75,
-                              height: Math.max(3, y25 - y75),
-                              backgroundColor: 'rgba(56, 189, 248, 0.36)',
-                              borderRadius: 3,
-                            }}
-                          />
-                          <View
-                            style={{
-                              position: 'absolute',
-                              left: cx - 3,
-                              top: y50 - 3,
-                              width: 6,
-                              height: 6,
-                              borderRadius: 3,
-                              backgroundColor: '#E0F2FE',
-                              borderWidth: 1.5,
-                              borderColor: '#0284C7',
-                            }}
-                          />
-                        </React.Fragment>
-                      );
-                    })}
-
-                    {agpModel.medianSegs.map((s) => (
-                      <View
-                        key={s.key}
-                        style={{
-                          position: 'absolute',
-                          left: s.left,
-                          top: s.top,
-                          width: s.width,
-                          height: s.thickness,
-                          backgroundColor: s.color,
-                          borderRadius: 1,
-                          transform: [{ rotate: `${s.angle}rad` }],
-                        }}
-                      />
-                    ))}
-                  </View>
-                </View>
-
-                <View style={styles.agpLabelsRow}>
-                  <View style={{ width: Y_AXIS_W }} />
-                  <View style={{ flex: 1, flexDirection: 'row' }}>
-                    {clinicalStats.agpBlocks.map((b) => (
-                      <Text key={b.label} style={styles.agpLbl}>{b.label.replace('ч', '')}</Text>
-                    ))}
-                  </View>
-                </View>
-
-                <View style={styles.agpLegend}>
-                  <View style={styles.legendItem}>
-                    <View style={[styles.legendSwatch, { backgroundColor: '#38BDF8', height: 2.5 }]} />
-                    <Text style={styles.legendText}>Медиана</Text>
-                  </View>
-                  <View style={styles.legendItem}>
-                    <View style={[styles.legendSwatch, { backgroundColor: 'rgba(56, 189, 248, 0.42)', height: 8 }]} />
-                    <Text style={styles.legendText}>25–75%</Text>
-                  </View>
-                  <View style={styles.legendItem}>
-                    <View style={[styles.legendSwatch, { backgroundColor: 'rgba(56, 189, 248, 0.18)', height: 8 }]} />
-                    <Text style={styles.legendText}>10–90%</Text>
-                  </View>
-                </View>
-
-                <Text style={styles.monoSmall}>
-                  {clinicalStats.peakBlock ? `Пик: ~${clinicalStats.peakBlock.label} (${clinicalStats.peakBlock.median.toFixed(1)})` : ''}
-                  {clinicalStats.peakBlock && clinicalStats.lowBlock ? '  ·  ' : ''}
-                  {clinicalStats.lowBlock ? `Мин: ~${clinicalStats.lowBlock.label} (${clinicalStats.lowBlock.median.toFixed(1)})` : ''}
-                </Text>
-              </View>
-            )}
           </>
         )}
 
         {tab === 'history' && (
           <>
-            <View style={styles.card}>
-              <Text style={styles.cardTitle}>Сводка для врача</Text>
-              <Text style={styles.muted}>
-                Текстовый отчёт ATTD (TIR, GMI, CV%, эпизоды гипо, AGP) для отправки врачу или сохранения.
-              </Text>
+            <View style={[styles.card, dyn.card]}>
+              <Text maxFontSizeMultiplier={1.2} style={[styles.cardTitle, dyn.cardTitle]}>Сводка для врача</Text>
               <View style={styles.row}>
                 <Pressable disabled={!clinicalStats.count} style={[styles.btnSkySolid, { flex: 1 }]} onPress={() => void handleShareReport()}>
-                  <Text style={styles.btnSolidText}>Поделиться сводкой</Text>
+                  <Text maxFontSizeMultiplier={1.2} numberOfLines={1} adjustsFontSizeToFit style={styles.btnSolidText}>Поделиться сводкой</Text>
                 </Pressable>
-                <Pressable disabled={!clinicalStats.count} style={styles.btnOutline} onPress={() => setShowReportPreview((v) => !v)}>
-                  <Text style={styles.btnOutlineText}>{showReportPreview ? 'Скрыть' : 'Текст'}</Text>
-                </Pressable>
-              </View>
-              {showReportPreview && clinicalStats.count > 0 && (
-                <View style={styles.reportBox}>
-                  <Text style={styles.reportText}>{buildReportText()}</Text>
-                </View>
-              )}
-            </View>
-
-            <View style={[styles.card, dyn.card]}>
-              <Text maxFontSizeMultiplier={1.2} style={[styles.cardTitle, dyn.cardTitle]}>Ежемесячная выгрузка для врача</Text>
-              <Text maxFontSizeMultiplier={1.2} style={styles.mutedSmall}>
-                Полный ZIP-архив (сводка ATTD, все замеры CGM за месяц без обрезки, инсулин, еда, AGP CSV для Excel и JSON). Автоматически сохраняется в приложении в выбранный день каждого месяца.
-              </Text>
-              <View style={styles.row}>
-                <Pressable
-                  style={[styles.btnOutline, { flex: 1, borderColor: settings.autoMonthlyExportEnabled ? '#0284C7' : '#334155' }]}
-                  onPress={() => {
-                    const next = { ...settings, autoMonthlyExportEnabled: !settings.autoMonthlyExportEnabled };
-                    setSettings(next);
-                    void saveAppSettings(next);
-                  }}
-                >
-                  <Text maxFontSizeMultiplier={1.2} numberOfLines={1} adjustsFontSizeToFit style={[styles.btnOutlineText, settings.autoMonthlyExportEnabled && { color: '#38BDF8' }]}>
-                    {settings.autoMonthlyExportEnabled ? 'Автовыгрузка: ВКЛ' : 'Автовыгрузка: ВЫКЛ'}
+                <Pressable disabled={monthlyBusy} style={[styles.btnOutline, { flex: 1 }]} onPress={() => void handleExportMonthlyZip('last30')}>
+                  <Text maxFontSizeMultiplier={1.2} numberOfLines={1} adjustsFontSizeToFit style={styles.btnOutlineText}>
+                    {monthlyBusy ? 'Сборка…' : 'За 30 дней (.zip)'}
                   </Text>
                 </Pressable>
               </View>
-              <Text maxFontSizeMultiplier={1.2} style={styles.mutedSmall}>Число месяца для автовыгрузки (прошлый месяц):</Text>
-              <View style={styles.segBar}>
-                {[1, 5, 10, 15, 20, 28].map((day) => (
-                  <Pressable
-                    key={day}
-                    onPress={() => {
-                      const next = { ...settings, autoMonthlyExportDay: day };
-                      setSettings(next);
-                      void saveAppSettings(next);
-                    }}
-                    style={[styles.segItem, settings.autoMonthlyExportDay === day && styles.segItemActiveViolet]}
-                  >
-                    <Text maxFontSizeMultiplier={1.15} style={[styles.segText, settings.autoMonthlyExportDay === day && styles.segTextActive]}>{day}</Text>
-                  </Pressable>
-                ))}
-              </View>
-              <Text maxFontSizeMultiplier={1.2} style={styles.monoSmall}>
-                Последняя автовыгрузка: {settings.lastAutoExportMonth || 'ожидает новый месяц'}
+              {monthlyMsg && <Text maxFontSizeMultiplier={1.2} style={styles.mutedSmall}>{monthlyMsg}</Text>}
+              <Text maxFontSizeMultiplier={1.15} style={styles.mutedSmall}>
+                Настройка автовыгрузки, прошлый месяц и импорт xDrip+ находятся в «Настройки → Расширенные настройки».
               </Text>
-              <View style={{ gap: 8 }}>
-                <View style={styles.row}>
-                  <Pressable disabled={monthlyBusy} style={[styles.btnSkySolid, { flex: 1 }]} onPress={() => void handleExportMonthlyZip('last30')}>
-                    <Text maxFontSizeMultiplier={1.2} numberOfLines={1} adjustsFontSizeToFit style={styles.btnSolidText}>
-                      {monthlyBusy ? 'Сборка…' : 'За 30 дней (.zip)'}
-                    </Text>
-                  </Pressable>
-                  <Pressable disabled={monthlyBusy} style={[styles.btnOutline, { flex: 1 }]} onPress={() => void handleExportMonthlyZip('prevMonth')}>
-                    <Text maxFontSizeMultiplier={1.2} numberOfLines={1} adjustsFontSizeToFit style={styles.btnOutlineText}>Прошлый мес. (.zip)</Text>
-                  </Pressable>
-                </View>
-                <Pressable disabled={monthlyBusy} style={styles.btnOutline} onPress={() => void handleShareMonthlySummary()}>
-                  <Text maxFontSizeMultiplier={1.2} style={styles.btnOutlineText}>Отправить текстовую сводку (30 дн.)</Text>
-                </Pressable>
-              </View>
-              {monthlyMsg && <Text maxFontSizeMultiplier={1.2} style={styles.muted}>{monthlyMsg}</Text>}
-              {monthlyArchives.length > 0 && (
-                <View style={{ gap: 6, borderTopWidth: 1, borderTopColor: '#1E293B', paddingTop: 8 }}>
-                  <Text maxFontSizeMultiplier={1.2} style={styles.mutedSmall}>Сохранённые архивы на телефоне:</Text>
-                  {monthlyArchives.slice(0, 6).map((arch) => (
-                    <View key={arch.uri} style={styles.listRow}>
-                      <View style={{ flex: 1 }}>
-                        <Text maxFontSizeMultiplier={1.15} numberOfLines={1} style={styles.monoSmall}>{arch.name}</Text>
-                        <Text maxFontSizeMultiplier={1.1} style={styles.mutedSmall}>{arch.sizeKb} КБ</Text>
-                      </View>
-                      <Pressable disabled={monthlyBusy} style={styles.keyGuideLinkBtn} onPress={() => void handleExportSavedArchive(arch)}>
-                        <Text maxFontSizeMultiplier={1.15} style={styles.keyGuideLinkText}>В Загрузки</Text>
-                      </Pressable>
-                    </View>
-                  ))}
-                </View>
-              )}
-            </View>
-
-            <View style={styles.card}>
-              <Text style={styles.cardTitle}>Импорт xDrip+ (JSON / ZIP / SQLite)</Text>
-              <Pressable style={styles.btnRefreshLight} onPress={() => void handleImport()}>
-                <Text style={styles.btnRefreshLightText}>Выбрать файл экспорта</Text>
-              </Pressable>
-              {importMsg && <Text style={styles.muted}>{importMsg}</Text>}
             </View>
 
             <View style={styles.card}>
@@ -2431,63 +2116,19 @@ export default function App() {
               {settings.dataSource === 'direct_broadcast' ? (
                 <>
                   <Text style={styles.mutedSmall}>
-                    SiDrip сам перехватывает Android Broadcast (Librepatched/640G, NS_EMULATOR, BgEstimate, AAPS NEW_SGV) прямо от SibiGlucoPro — xDrip+ можно отключить.
+                    Приём данных напрямую от SibiGlucoPro (xDrip+ можно отключить).
                   </Text>
-                  <View style={styles.reportBox}>
-                    <Text style={styles.monoSmall}>
-                      Приёмник: {broadcastStatus.available ? (broadcastStatus.isListening ? 'активен (экспортирован)' : 'только манифест') : 'недоступен (нужен APK)'}
-                    </Text>
-                    <Text style={styles.monoSmall}>
-                      Пакетов: {broadcastStatus.totalCount} · в буфере: {broadcastStatus.bufferedCount}
-                    </Text>
-                    <Text style={styles.monoSmall}>
-                      Последний: {broadcastStatus.lastMmol ? `${broadcastStatus.lastMmol} ммоль/л` : '—'}
-                      {broadcastStatus.lastReceivedAt ? ` (${formatElapsed(broadcastStatus.lastReceivedAt, nowTs)})` : ''}
-                    </Text>
-                    {broadcastStatus.lastAction ? (
-                      <Text style={styles.monoSmall}>Action: {broadcastStatus.lastAction}</Text>
-                    ) : null}
-                    {broadcastStatus.lastKeys ? (
-                      <Text style={styles.monoSmall}>Extras: {broadcastStatus.lastKeys}</Text>
-                    ) : null}
-                    {broadcastStatus.lastError ? (
-                      <Text style={styles.errText}>Ошибка: {broadcastStatus.lastError}</Text>
-                    ) : null}
-                  </View>
-                  <View style={styles.row}>
-                    <Pressable
-                      disabled={xdripTestBusy}
-                      style={[styles.btnRefreshLight, { flex: 1 }]}
-                      onPress={() => void handleTestXdrip()}
-                    >
-                      {xdripTestBusy ? (
-                        <ActivityIndicator size="small" color="#0B0F17" />
-                      ) : (
-                        <Text style={styles.btnRefreshLightText}>Проверить приём</Text>
-                      )}
-                    </Pressable>
-                    <Pressable
-                      style={styles.btnOutline}
-                      onPress={() =>
-                        void (async () => {
-                          await clearBroadcastBuffer();
-                          setBroadcastStatus((prev) => ({
-                            ...EMPTY_BROADCAST_STATUS,
-                            available: prev.available,
-                            isListening: prev.isListening,
-                          }));
-                          setXdripTestResult({ ok: true, text: 'Буфер диагностики очищен.' });
-                        })()
-                      }
-                    >
-                      <Text style={styles.btnOutlineText}>Сбросить лог</Text>
-                    </Pressable>
-                  </View>
-                  <Text style={styles.mutedSmall}>
-                    1) В SibiGlucoPro → Настройки оставьте «Передача в xDrip: Librepatched/640G» (при желании включите «Передача в AAPS»).{'\n'}
-                    2) Для SibiGlucoPro и SiDrip задайте батарею «Без ограничений».{'\n'}
-                    3) Если пакеты приходят, но сахар «—», пришлите скрин строк Action и Extras выше — я добавлю точный формат.
-                  </Text>
+                  <Pressable
+                    disabled={xdripTestBusy}
+                    style={styles.btnRefreshLight}
+                    onPress={() => void handleTestXdrip()}
+                  >
+                    {xdripTestBusy ? (
+                      <ActivityIndicator size="small" color="#0B0F17" />
+                    ) : (
+                      <Text style={styles.btnRefreshLightText}>Проверить приём</Text>
+                    )}
+                  </Pressable>
                 </>
               ) : (
                 <>
@@ -2505,9 +2146,6 @@ export default function App() {
                       void saveAppSettings(next);
                     }}
                   />
-                  <Text style={styles.mutedSmall}>
-                    Настройки → ПРОЧИЕ НАСТРОЙКИ → Настройки интеграций с прил... → Веб служба xDrip (ВКЛ), Открытая веб служба (ВЫКЛ).
-                  </Text>
                   <Pressable
                     disabled={xdripTestBusy}
                     style={styles.btnRefreshLight}
@@ -2530,51 +2168,9 @@ export default function App() {
             </View>
 
             <View style={styles.card}>
-              <Text style={styles.cardTitle}>Ориентир для модели инсулина</Text>
-              <View style={styles.row}>
-                <View style={{ flex: 1, gap: 4 }}>
-                  <Text style={styles.mutedSmall}>ISF (ммоль/л на ЕД)</Text>
-                  <TextInput
-                    style={styles.input}
-                    keyboardType="decimal-pad"
-                    value={String(settings.insulinSensitivity)}
-                    placeholder="2.0"
-                    placeholderTextColor="#64748B"
-                    onChangeText={(val) => {
-                      const n = Number(val.replace(',', '.'));
-                      if (Number.isFinite(n) && n >= 0.5 && n <= 10) {
-                        const next = { ...settings, insulinSensitivity: n };
-                        setSettings(next);
-                        void saveAppSettings(next);
-                      }
-                    }}
-                  />
-                </View>
-                <View style={{ flex: 1, gap: 4 }}>
-                  <Text style={styles.mutedSmall}>DIA (часов)</Text>
-                  <TextInput
-                    style={styles.input}
-                    keyboardType="decimal-pad"
-                    value={String(settings.insulinDurationHours)}
-                    placeholder="4"
-                    placeholderTextColor="#64748B"
-                    onChangeText={(val) => {
-                      const n = Number(val.replace(',', '.'));
-                      if (Number.isFinite(n) && n >= 2 && n <= 8) {
-                        const next = { ...settings, insulinDurationHours: n };
-                        setSettings(next);
-                        void saveAppSettings(next);
-                      }
-                    }}
-                  />
-                </View>
-              </View>
-            </View>
-
-            <View style={styles.card}>
               <Text style={styles.cardTitle}>Ключи ИИ (expo-secure-store)</Text>
               <Text style={styles.mutedSmall}>
-                Gemini и OpenRouter поддерживают фото; Mistral Small и Groq — бесплатные текстовые модели, проверяющие вывод по фото.
+                Gemini и OpenRouter — фото + текст; Mistral и Groq — текстовая проверка.
               </Text>
               {([
                 ['gemini', 'Gemini (фото + текст)'],
@@ -2595,165 +2191,522 @@ export default function App() {
                   }}
                 />
               ))}
-              <Pressable
-                style={styles.btnDangerOutline}
-                onPress={() =>
-                  void (async () => {
-                    await clearCgmHistory();
-                    setSnap((prev) => ({ ...prev, history: [], currentMmol: null }));
-                  })()
-                }
-              >
-                <Text style={styles.btnDangerOutlineText}>Очистить историю SQLite</Text>
-              </Pressable>
             </View>
 
-            <View style={styles.card}>
-              <Text maxFontSizeMultiplier={1.2} style={styles.cardTitle}>Памятка: как получить API-ключ к каждому ИИ</Text>
-              <Text maxFontSizeMultiplier={1.2} style={styles.mutedSmall}>
-                Нажмите на провайдера, чтобы открыть шаги. Один ключ OpenRouter подходит сразу для Qwen VL (фото) и openrouter/free (текст). Не передавайте ключи посторонним.
-              </Text>
-              {[
-                {
-                  id: 'gemini',
-                  title: 'Gemini (фото + текст)',
-                  url: 'https://aistudio.google.com/apikey',
-                  prefix: 'AIza...',
-                  note: 'Есть бесплатный тариф с лимитами (из РФ может понадобиться VPN).',
-                  steps: [
-                    '1. Откройте Google AI Studio и войдите в Google-аккаунт.',
-                    '2. Нажмите «Create API key».',
-                    '3. Выберите проект или создайте новый.',
-                    '4. Скопируйте ключ AIza... и вставьте в поле Gemini выше.',
-                  ],
-                },
-                {
-                  id: 'openrouter',
-                  title: 'OpenRouter (Qwen VL фото + Free текст)',
-                  url: 'https://openrouter.ai/keys',
-                  prefix: 'sk-or-v1-...',
-                  note: 'Один ключ работает без пополнения баланса для фото и бесплатного текста.',
-                  steps: [
-                    '1. Зарегистрируйтесь на openrouter.ai (Google, GitHub или email).',
-                    '2. Откройте раздел Keys в меню профиля.',
-                    '3. Нажмите «Create Key» и задайте имя (например, SiDrip).',
-                    '4. Сразу скопируйте sk-or-v1-... (показывается один раз) и вставьте выше.',
-                  ],
-                },
-                {
-                  id: 'mistral',
-                  title: 'Mistral Small (текст, проверка по фото)',
-                  url: 'https://console.mistral.ai/api-keys',
-                  prefix: 'строковый ключ',
-                  note: 'Бесплатный план Experiment / Free для проверки выводов по фото.',
-                  steps: [
-                    '1. Создайте аккаунт на console.mistral.ai.',
-                    '2. Выберите бесплатный план Experiment / Free.',
-                    '3. Перейдите в «API Keys» → «Create new key».',
-                    '4. Скопируйте ключ и вставьте в поле Mistral выше.',
-                  ],
-                },
-                {
-                  id: 'groq',
-                  title: 'Groq GPT-OSS 120B (быстрая текстовая проверка)',
-                  url: 'https://console.groq.com/keys',
-                  prefix: 'gsk_...',
-                  note: 'Бесплатный и очень быстрый тариф для перепроверки углеводов.',
-                  steps: [
-                    '1. Войдите в console.groq.com (Google, GitHub или email).',
-                    '2. Откройте «API Keys» → «Create API Key».',
-                    '3. Задайте имя (например, SiDrip) и нажмите «Submit».',
-                    '4. Скопируйте gsk_... (показывается один раз) и вставьте выше.',
-                  ],
-                },
-              ].map((item) => {
-                const isOpen = openKeyGuide === item.id;
-                return (
-                  <View key={item.id} style={styles.faqItem}>
-                    <Pressable onPress={() => setOpenKeyGuide(isOpen ? null : item.id)}>
-                      <Text maxFontSizeMultiplier={1.2} style={styles.faqQ}>
-                        {isOpen ? '▾ ' : '▸ '}{item.title}
-                      </Text>
-                    </Pressable>
-                    {isOpen && (
-                      <View style={styles.keyGuideBody}>
-                        <Text maxFontSizeMultiplier={1.2} style={styles.mutedSmall}>
-                          {item.note} Формат: {item.prefix}
+            {/* Collapsible Advanced Settings */}
+            <Pressable
+              style={[styles.card, { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', borderColor: showAdvanced ? '#0284C7' : '#1E293B' }]}
+              onPress={() => setShowAdvanced((v) => !v)}
+            >
+              <View style={{ flex: 1, gap: 2 }}>
+                <Text maxFontSizeMultiplier={1.2} style={[styles.cardTitle, { color: showAdvanced ? '#38BDF8' : '#F8FAFC' }]}>
+                  {showAdvanced ? '▾ ' : '▸ '}Расширенные настройки
+                </Text>
+                <Text maxFontSizeMultiplier={1.15} style={styles.mutedSmall}>
+                  ATTD/AGP, автовыгрузка за месяц, импорт, ISF/DIA, памятки, FAQ и очистка базы
+                </Text>
+              </View>
+            </Pressable>
+
+            {showAdvanced && (
+              <>
+                {/* ATTD 5-tier TIR Card */}
+                {clinicalStats.count > 0 && (
+                  <View style={[styles.card, dyn.card]}>
+                    <View style={styles.cardHeaderRow}>
+                      <Text maxFontSizeMultiplier={1.2} style={[styles.cardTitle, dyn.cardTitle]}>Диапазоны ATTD ({clinicalStats.daysSpan.toFixed(1)} дн.)</Text>
+                      <Text maxFontSizeMultiplier={1.15} style={styles.monoSmall}>цель TIR ≥70%</Text>
+                    </View>
+                    <View style={styles.tirBar}>
+                      {clinicalStats.veryLowPct > 0 && <View style={[styles.tirSeg, { flex: clinicalStats.veryLowPct, backgroundColor: '#9F1239' }]} />}
+                      {clinicalStats.lowPct > 0 && <View style={[styles.tirSeg, { flex: clinicalStats.lowPct, backgroundColor: '#F43F5E' }]} />}
+                      {clinicalStats.inRangePct > 0 && <View style={[styles.tirSeg, { flex: clinicalStats.inRangePct, backgroundColor: '#10B981' }]} />}
+                      {clinicalStats.highPct > 0 && <View style={[styles.tirSeg, { flex: clinicalStats.highPct, backgroundColor: '#F59E0B' }]} />}
+                      {clinicalStats.veryHighPct > 0 && <View style={[styles.tirSeg, { flex: clinicalStats.veryHighPct, backgroundColor: '#EA580C' }]} />}
+                    </View>
+                    <View style={styles.tirGrid}>
+                      {[
+                        { key: 'vlow', color: '#9F1239', label: '<3.0', val: `${clinicalStats.veryLowPct}%`, goal: '<1%' },
+                        { key: 'low', color: '#F43F5E', label: settings.targetMinMmol > 3.0 ? `3.0–${(settings.targetMinMmol - 0.1).toFixed(1)}` : `<${settings.targetMinMmol.toFixed(1)}`, val: `${clinicalStats.lowPct}%`, goal: '<4%' },
+                        { key: 'tir', color: '#10B981', label: 'Норма', val: `${clinicalStats.inRangePct}%`, goal: '≥70%' },
+                        { key: 'high', color: '#F59E0B', label: `${(settings.targetMaxMmol + 0.1).toFixed(1)}–13.9`, val: `${clinicalStats.highPct}%`, goal: '<25%' },
+                        { key: 'vhigh', color: '#EA580C', label: '>13.9', val: `${clinicalStats.veryHighPct}%`, goal: '<5%' },
+                      ].map((item) => (
+                        <View key={item.key} style={styles.tirCell}>
+                          <View style={styles.tirLabelRow}>
+                            <View style={[styles.tirDot, { backgroundColor: item.color }]} />
+                            <Text maxFontSizeMultiplier={1.15} adjustsFontSizeToFit style={[styles.tirLbl, dyn.tirLbl]} numberOfLines={1}>{item.label}</Text>
+                          </View>
+                          <Text maxFontSizeMultiplier={1.2} adjustsFontSizeToFit numberOfLines={1} style={[styles.tirVal, dyn.tirVal]}>{item.val}</Text>
+                          <Text maxFontSizeMultiplier={1.15} style={styles.tirGoal}>{item.goal}</Text>
+                        </View>
+                      ))}
+                    </View>
+                    <View style={styles.kpiRow}>
+                      <View style={styles.kpiTile}>
+                        <Text maxFontSizeMultiplier={1.15} style={styles.kpiLabel}>Средняя</Text>
+                        <Text maxFontSizeMultiplier={1.2} adjustsFontSizeToFit numberOfLines={1} style={[styles.kpiVal, dyn.kpiVal]}>{clinicalStats.avg.toFixed(1)}</Text>
+                      </View>
+                      <View style={styles.kpiTile}>
+                        <Text maxFontSizeMultiplier={1.15} style={styles.kpiLabel}>GMI</Text>
+                        <Text maxFontSizeMultiplier={1.2} adjustsFontSizeToFit numberOfLines={1} style={[styles.kpiVal, dyn.kpiVal]}>{clinicalStats.gmi.toFixed(1)}%</Text>
+                      </View>
+                      <View style={styles.kpiTile}>
+                        <Text maxFontSizeMultiplier={1.15} style={styles.kpiLabel}>CV%</Text>
+                        <Text maxFontSizeMultiplier={1.2} adjustsFontSizeToFit numberOfLines={1} style={[styles.kpiVal, dyn.kpiVal, { color: clinicalStats.cv <= 36 ? '#34D399' : '#FBBF24' }]}>
+                          {clinicalStats.cv.toFixed(1)}%
                         </Text>
-                        {item.steps.map((s) => (
-                          <Text key={s} maxFontSizeMultiplier={1.2} style={styles.keyGuideStep}>
-                            {s}
-                          </Text>
-                        ))}
-                        <Pressable
-                          style={styles.keyGuideLinkBtn}
-                          onPress={() => void Linking.openURL(item.url).catch(() => {})}
-                        >
-                          <Text maxFontSizeMultiplier={1.2} style={styles.keyGuideLinkText}>
-                            Открыть сайт
-                          </Text>
-                        </Pressable>
+                      </View>
+                      <View style={styles.kpiTile}>
+                        <Text maxFontSizeMultiplier={1.15} style={styles.kpiLabel}>Гипо</Text>
+                        <Text maxFontSizeMultiplier={1.2} adjustsFontSizeToFit numberOfLines={1} style={[styles.kpiVal, dyn.kpiVal, { color: clinicalStats.hypoEpisodes > 0 ? '#F87171' : '#F8FAFC' }]}>
+                          {clinicalStats.hypoEpisodes}
+                        </Text>
+                      </View>
+                    </View>
+                    <Text style={styles.mutedSmall}>
+                      TITR (3.9–7.8): {clinicalStats.titrPct}% · GRI: {clinicalStats.griScore}/100 · LBGI {clinicalStats.lbgi.toFixed(1)} · HBGI {clinicalStats.hbgi.toFixed(1)}
+                    </Text>
+                    <View style={styles.row}>
+                      <Pressable style={[styles.btnOutline, { flex: 1 }]} onPress={() => setShowReportPreview((v) => !v)}>
+                        <Text style={styles.btnOutlineText}>{showReportPreview ? 'Скрыть текст отчёта' : 'Показать текст отчёта'}</Text>
+                      </Pressable>
+                    </View>
+                    {showReportPreview && (
+                      <View style={styles.reportBox}>
+                        <Text style={styles.reportText}>{buildReportText()}</Text>
                       </View>
                     )}
                   </View>
-                );
-              })}
-            </View>
+                )}
 
-            <View style={styles.card}>
-              <Text style={styles.cardTitle}>Памятка: как подключить xDrip+ к измерению</Text>
-              {[
-                '1. Откройте xDrip+ на этом же телефоне и убедитесь, что источник данных активен (например, Li3) и приходят свежие замеры.',
-                '2. Меню ≡ → «Настройки» → блок «ПРОЧИЕ НАСТРОЙКИ» → выберите «Настройки интеграций с прил...».',
-                '3. Прокрутите вниз и включите «Веб служба xDrip» (ВКЛ) — запустится локальный сервер http://127.0.0.1:17580.',
-                '4. «Открытая веб служба» оставьте ВЫКЛ (галочка снята), если оба приложения на одном смартфоне. Если всё же включите — обязательно задайте «Secret веб-службы xDrip+».',
-                '5. «Локальная трансляция данных» (для NightWatch) и «API службы трансляции» для SiDrip не обязательны. «Включить IoB сообщения в API» можно оставить ВКЛ.',
-                '6. В настройках батареи Android для xDrip+ и SiDrip выберите «Без ограничений», чтобы система не усыпляла сервер в фоне.',
-                '7. В SiDrip оставьте http://127.0.0.1:17580 и нажмите «Обновить CGM» (или импортируйте JSON / ZIP / SQLite во вкладке «История»).',
-              ].map((line) => (
-                <Text key={line} style={styles.muted}>{line}</Text>
-              ))}
-            </View>
-
-            <View style={styles.card}>
-              <Text style={styles.cardTitle}>Частые вопросы (FAQ)</Text>
-              {[
-                {
-                  q: 'Почему SiDrip не видит xDrip+ (таймаут или 404)?',
-                  a: 'Проверьте путь в xDrip+: Настройки → ПРОЧИЕ НАСТРОЙКИ → Настройки интеграций с прил... → «Веб служба xDrip» (ВКЛ). В SiDrip URL должен начинаться с http:// (не https://): http://127.0.0.1:17580.',
-                },
-                {
-                  q: 'Нужно ли включать «Открытая веб служба» и «Secret веб-службы xDrip+»?',
-                  a: 'Нет, если xDrip+ и SiDrip стоят на одном телефоне. «Открытая веб служба» открывает доступ из сети и требует пароль. Пока галочка снята, SiDrip работает локально по 127.0.0.1:17580.',
-                },
-                {
-                  q: 'Обязательна ли «Локальная трансляция данных» и «API службы трансляции»?',
-                  a: 'Нет. SiDrip читает стандартную «Веб служба xDrip» (/sgv.json). Эти два переключателя нужны в основном для NightWatch/AAPS и часов, но включённые не мешают.',
-                },
-                {
-                  q: 'Нужен ли интернет для получения сахара?',
-                  a: 'Нет. xDrip+ и SiDrip обмениваются данными локально внутри смартфона. Интернет нужен только для ИИ.',
-                },
-                {
-                  q: 'Как работают фото + бесплатные текстовые ИИ?',
-                  a: 'Сначала Gemini или OpenRouter Qwen VL описывает фото. Затем этот текст автоматически проверяют OpenRouter Free, Mistral Small и Groq GPT-OSS 120B. Один ключ OpenRouter подходит сразу для Qwen VL и openrouter/free.',
-                },
-                {
-                  q: 'Прогноз и «Правило 15» — это мед. расчёт?',
-                  a: 'Нет. Все кривые, IOB и таймер — ориентировочные инструменты дневника самоконтроля. При сомнениях перепроверяйте сахар глюкометром.',
-                },
-              ].map((item, idx) => {
-                const isOpen = openFaq === idx;
-                return (
-                  <View key={item.q} style={styles.faqItem}>
-                    <Pressable onPress={() => setOpenFaq(isOpen ? null : idx)}>
-                      <Text style={styles.faqQ}>{isOpen ? '▾ ' : '▸ '}{item.q}</Text>
-                    </Pressable>
-                    {isOpen && <Text style={styles.faqA}>{item.a}</Text>}
+                {/* AGP 24h Percentile Band Profile */}
+                {clinicalStats.count >= 6 && (
+                  <View style={[styles.card, dyn.card]}>
+                    <View style={styles.cardHeaderRow}>
+                      <Text maxFontSizeMultiplier={1.25} style={[styles.cardTitle, dyn.cardTitle]}>Профиль AGP · 24 часа</Text>
+                      <Text maxFontSizeMultiplier={1.15} style={styles.monoSmall}>10–90% · 25–75% · p50</Text>
+                    </View>
+                    <View style={[styles.agpOuter, dyn.agpOuter]}>
+                      <View style={[styles.yAxisAgp, dyn.yAxisAgp]}>
+                        {agpModel.yTicks.map((tv, i) => (
+                          <Text
+                            key={`ay-${i}`}
+                            maxFontSizeMultiplier={1.15}
+                            style={[styles.axisTickText, { top: Math.max(0, Math.min(AGP_H - 13, agpModel.toY(tv) - 6)) }]}
+                          >
+                            {tv.toFixed(tv % 1 === 0 ? 0 : 1)}
+                          </Text>
+                        ))}
+                      </View>
+                      <View style={[styles.agpCanvas, dyn.agpCanvas]} onLayout={onAgpLayout}>
+                        <View
+                          style={[
+                            styles.targetBand,
+                            {
+                              top: agpModel.toY(settings.targetMaxMmol),
+                              height: Math.max(4, agpModel.toY(settings.targetMinMmol) - agpModel.toY(settings.targetMaxMmol)),
+                            },
+                          ]}
+                        />
+                        <View style={[styles.targetLine, { top: agpModel.toY(settings.targetMaxMmol), borderColor: 'rgba(245, 158, 11, 0.7)' }]} />
+                        <View style={[styles.targetLine, { top: agpModel.toY(settings.targetMinMmol), borderColor: 'rgba(244, 63, 94, 0.75)' }]} />
+                        {clinicalStats.agpBlocks.map((b, i) => {
+                          if (!b.count) return null;
+                          const cx = (i + 0.5) * agpModel.colW;
+                          const outerW = Math.max(8, agpModel.colW * 0.78);
+                          const innerW = Math.max(6, agpModel.colW * 0.56);
+                          const y90 = agpModel.toY(b.p90);
+                          const y10 = agpModel.toY(b.p10);
+                          const y75 = agpModel.toY(b.p75);
+                          const y25 = agpModel.toY(b.p25);
+                          const y50 = agpModel.toY(b.p50);
+                          return (
+                            <React.Fragment key={b.label}>
+                              <View style={{ position: 'absolute', left: cx - outerW / 2, width: outerW, top: y90, height: Math.max(3, y10 - y90), backgroundColor: 'rgba(56, 189, 248, 0.16)', borderRadius: 3 }} />
+                              <View style={{ position: 'absolute', left: cx - innerW / 2, width: innerW, top: y75, height: Math.max(3, y25 - y75), backgroundColor: 'rgba(56, 189, 248, 0.36)', borderRadius: 3 }} />
+                              <View style={{ position: 'absolute', left: cx - 3, top: y50 - 3, width: 6, height: 6, borderRadius: 3, backgroundColor: '#E0F2FE', borderWidth: 1.5, borderColor: '#0284C7' }} />
+                            </React.Fragment>
+                          );
+                        })}
+                        {agpModel.medianSegs.map((s) => (
+                          <View
+                            key={s.key}
+                            style={{
+                              position: 'absolute',
+                              left: s.left,
+                              top: s.top,
+                              width: s.width,
+                              height: s.thickness,
+                              backgroundColor: s.color,
+                              borderRadius: 1,
+                              transform: [{ rotate: `${s.angle}rad` }],
+                            }}
+                          />
+                        ))}
+                      </View>
+                    </View>
+                    <View style={styles.agpLabelsRow}>
+                      <View style={{ width: Y_AXIS_W }} />
+                      <View style={{ flex: 1, flexDirection: 'row' }}>
+                        {clinicalStats.agpBlocks.map((b) => (
+                          <Text key={b.label} style={styles.agpLbl}>{b.label.replace('ч', '')}</Text>
+                        ))}
+                      </View>
+                    </View>
+                    <View style={styles.agpLegend}>
+                      <View style={styles.legendItem}>
+                        <View style={[styles.legendSwatch, { backgroundColor: '#38BDF8', height: 2.5 }]} />
+                        <Text style={styles.legendText}>Медиана</Text>
+                      </View>
+                      <View style={styles.legendItem}>
+                        <View style={[styles.legendSwatch, { backgroundColor: 'rgba(56, 189, 248, 0.42)', height: 8 }]} />
+                        <Text style={styles.legendText}>25–75%</Text>
+                      </View>
+                      <View style={styles.legendItem}>
+                        <View style={[styles.legendSwatch, { backgroundColor: 'rgba(56, 189, 248, 0.18)', height: 8 }]} />
+                        <Text style={styles.legendText}>10–90%</Text>
+                      </View>
+                    </View>
+                    <Text style={styles.monoSmall}>
+                      {clinicalStats.peakBlock ? `Пик: ~${clinicalStats.peakBlock.label} (${clinicalStats.peakBlock.median.toFixed(1)})` : ''}
+                      {clinicalStats.peakBlock && clinicalStats.lowBlock ? '  ·  ' : ''}
+                      {clinicalStats.lowBlock ? `Мин: ~${clinicalStats.lowBlock.label} (${clinicalStats.lowBlock.median.toFixed(1)})` : ''}
+                    </Text>
                   </View>
-                );
-              })}
-            </View>
+                )}
+
+                {/* Monthly Auto Export */}
+                <View style={[styles.card, dyn.card]}>
+                  <Text maxFontSizeMultiplier={1.2} style={[styles.cardTitle, dyn.cardTitle]}>Ежемесячная выгрузка для врача</Text>
+                  <Text maxFontSizeMultiplier={1.2} style={styles.mutedSmall}>
+                    Полный ZIP-архив (ATTD, все замеры CGM за месяц, инсулин, еда, AGP CSV для Excel и JSON). Автоматически сохраняется в выбранный день каждого месяца.
+                  </Text>
+                  <Pressable
+                    style={[styles.btnOutline, { borderColor: settings.autoMonthlyExportEnabled ? '#0284C7' : '#334155' }]}
+                    onPress={() => {
+                      const next = { ...settings, autoMonthlyExportEnabled: !settings.autoMonthlyExportEnabled };
+                      setSettings(next);
+                      void saveAppSettings(next);
+                    }}
+                  >
+                    <Text maxFontSizeMultiplier={1.2} style={[styles.btnOutlineText, settings.autoMonthlyExportEnabled && { color: '#38BDF8' }]}>
+                      {settings.autoMonthlyExportEnabled ? 'Автовыгрузка: ВКЛ' : 'Автовыгрузка: ВЫКЛ'}
+                    </Text>
+                  </Pressable>
+                  <Text maxFontSizeMultiplier={1.2} style={styles.mutedSmall}>Число месяца для автовыгрузки (прошлый месяц):</Text>
+                  <View style={styles.segBar}>
+                    {[1, 5, 10, 15, 20, 28].map((day) => (
+                      <Pressable
+                        key={day}
+                        onPress={() => {
+                          const next = { ...settings, autoMonthlyExportDay: day };
+                          setSettings(next);
+                          void saveAppSettings(next);
+                        }}
+                        style={[styles.segItem, settings.autoMonthlyExportDay === day && styles.segItemActiveViolet]}
+                      >
+                        <Text maxFontSizeMultiplier={1.15} style={[styles.segText, settings.autoMonthlyExportDay === day && styles.segTextActive]}>{day}</Text>
+                      </Pressable>
+                    ))}
+                  </View>
+                  <Text maxFontSizeMultiplier={1.2} style={styles.monoSmall}>
+                    Последняя автовыгрузка: {settings.lastAutoExportMonth || 'ожидает новый месяц'}
+                  </Text>
+                  <View style={styles.row}>
+                    <Pressable disabled={monthlyBusy} style={[styles.btnSkySolid, { flex: 1 }]} onPress={() => void handleExportMonthlyZip('last30')}>
+                      <Text maxFontSizeMultiplier={1.2} numberOfLines={1} adjustsFontSizeToFit style={styles.btnSolidText}>
+                        {monthlyBusy ? 'Сборка…' : 'За 30 дней (.zip)'}
+                      </Text>
+                    </Pressable>
+                    <Pressable disabled={monthlyBusy} style={[styles.btnOutline, { flex: 1 }]} onPress={() => void handleExportMonthlyZip('prevMonth')}>
+                      <Text maxFontSizeMultiplier={1.2} numberOfLines={1} adjustsFontSizeToFit style={styles.btnOutlineText}>Прошлый мес.</Text>
+                    </Pressable>
+                  </View>
+                  <Pressable disabled={monthlyBusy} style={styles.btnOutline} onPress={() => void handleShareMonthlySummary()}>
+                    <Text maxFontSizeMultiplier={1.2} style={styles.btnOutlineText}>Отправить текстовую сводку (30 дн.)</Text>
+                  </Pressable>
+                  {monthlyMsg && <Text maxFontSizeMultiplier={1.2} style={styles.muted}>{monthlyMsg}</Text>}
+                  {monthlyArchives.length > 0 && (
+                    <View style={{ gap: 6, borderTopWidth: 1, borderTopColor: '#1E293B', paddingTop: 8 }}>
+                      <Text maxFontSizeMultiplier={1.2} style={styles.mutedSmall}>Сохранённые архивы на телефоне:</Text>
+                      {monthlyArchives.slice(0, 6).map((arch) => (
+                        <View key={arch.uri} style={styles.listRow}>
+                          <View style={{ flex: 1 }}>
+                            <Text maxFontSizeMultiplier={1.15} numberOfLines={1} style={styles.monoSmall}>{arch.name}</Text>
+                            <Text maxFontSizeMultiplier={1.1} style={styles.mutedSmall}>{arch.sizeKb} КБ</Text>
+                          </View>
+                          <Pressable disabled={monthlyBusy} style={styles.keyGuideLinkBtn} onPress={() => void handleExportSavedArchive(arch)}>
+                            <Text maxFontSizeMultiplier={1.15} style={styles.keyGuideLinkText}>В Загрузки</Text>
+                          </Pressable>
+                        </View>
+                      ))}
+                    </View>
+                  )}
+                </View>
+
+                {/* xDrip+ File Import */}
+                <View style={styles.card}>
+                  <Text style={styles.cardTitle}>Импорт xDrip+ (JSON / ZIP / SQLite)</Text>
+                  <Pressable style={styles.btnRefreshLight} onPress={() => void handleImport()}>
+                    <Text style={styles.btnRefreshLightText}>Выбрать файл экспорта</Text>
+                  </Pressable>
+                  {importMsg && <Text style={styles.muted}>{importMsg}</Text>}
+                </View>
+
+                {/* Broadcast Diagnostics */}
+                {settings.dataSource === 'direct_broadcast' && (
+                  <View style={styles.card}>
+                    <Text style={styles.cardTitle}>Диагностика SibiGlucoPro Broadcast</Text>
+                    <View style={styles.reportBox}>
+                      <Text style={styles.monoSmall}>
+                        Приёмник: {broadcastStatus.available ? (broadcastStatus.isListening ? 'активен (экспортирован)' : 'только манифест') : 'недоступен (нужен APK)'}
+                      </Text>
+                      <Text style={styles.monoSmall}>
+                        Пакетов: {broadcastStatus.totalCount} · в буфере: {broadcastStatus.bufferedCount}
+                      </Text>
+                      <Text style={styles.monoSmall}>
+                        Последний: {broadcastStatus.lastMmol ? `${broadcastStatus.lastMmol} ммоль/л` : '—'}
+                        {broadcastStatus.lastReceivedAt ? ` (${formatElapsed(broadcastStatus.lastReceivedAt, nowTs)})` : ''}
+                      </Text>
+                      {broadcastStatus.lastAction ? <Text style={styles.monoSmall}>Action: {broadcastStatus.lastAction}</Text> : null}
+                      {broadcastStatus.lastKeys ? <Text style={styles.monoSmall}>Extras: {broadcastStatus.lastKeys}</Text> : null}
+                      {broadcastStatus.lastError ? <Text style={styles.errText}>Ошибка: {broadcastStatus.lastError}</Text> : null}
+                    </View>
+                    <Pressable
+                      style={styles.btnOutline}
+                      onPress={() =>
+                        void (async () => {
+                          await clearBroadcastBuffer();
+                          setBroadcastStatus((prev) => ({
+                            ...EMPTY_BROADCAST_STATUS,
+                            available: prev.available,
+                            isListening: prev.isListening,
+                          }));
+                          setXdripTestResult({ ok: true, text: 'Буфер диагностики очищен.' });
+                        })()
+                      }
+                    >
+                      <Text style={styles.btnOutlineText}>Сбросить лог</Text>
+                    </Pressable>
+                    <Text style={styles.mutedSmall}>
+                      1) В SibiGlucoPro → Настройки оставьте «Передача в xDrip: Librepatched/640G» (при желании включите «Передача в AAPS»).{'\n'}
+                      2) Для SibiGlucoPro и SiDrip задайте батарею «Без ограничений».{'\n'}
+                      3) Если пакеты приходят, но сахар «—», пришлите скрин строк Action и Extras выше.
+                    </Text>
+                  </View>
+                )}
+
+                {/* Insulin Model Params */}
+                <View style={styles.card}>
+                  <Text style={styles.cardTitle}>Ориентир для модели инсулина</Text>
+                  <View style={styles.row}>
+                    <View style={{ flex: 1, gap: 4 }}>
+                      <Text style={styles.mutedSmall}>ISF (ммоль/л на ЕД)</Text>
+                      <TextInput
+                        style={styles.input}
+                        keyboardType="decimal-pad"
+                        value={String(settings.insulinSensitivity)}
+                        placeholder="2.0"
+                        placeholderTextColor="#64748B"
+                        onChangeText={(val) => {
+                          const n = Number(val.replace(',', '.'));
+                          if (Number.isFinite(n) && n >= 0.5 && n <= 10) {
+                            const next = { ...settings, insulinSensitivity: n };
+                            setSettings(next);
+                            void saveAppSettings(next);
+                          }
+                        }}
+                      />
+                    </View>
+                    <View style={{ flex: 1, gap: 4 }}>
+                      <Text style={styles.mutedSmall}>DIA (часов)</Text>
+                      <TextInput
+                        style={styles.input}
+                        keyboardType="decimal-pad"
+                        value={String(settings.insulinDurationHours)}
+                        placeholder="4"
+                        placeholderTextColor="#64748B"
+                        onChangeText={(val) => {
+                          const n = Number(val.replace(',', '.'));
+                          if (Number.isFinite(n) && n >= 2 && n <= 8) {
+                            const next = { ...settings, insulinDurationHours: n };
+                            setSettings(next);
+                            void saveAppSettings(next);
+                          }
+                        }}
+                      />
+                    </View>
+                  </View>
+                </View>
+
+                {/* API Keys Guide */}
+                <View style={styles.card}>
+                  <Text maxFontSizeMultiplier={1.2} style={styles.cardTitle}>Памятка: как получить API-ключ к каждому ИИ</Text>
+                  <Text maxFontSizeMultiplier={1.2} style={styles.mutedSmall}>
+                    Нажмите на провайдера, чтобы открыть шаги. Один ключ OpenRouter подходит сразу для Qwen VL (фото) и openrouter/free (текст). Не передавайте ключи посторонним.
+                  </Text>
+                  {[
+                    {
+                      id: 'gemini',
+                      title: 'Gemini (фото + текст)',
+                      url: 'https://aistudio.google.com/apikey',
+                      prefix: 'AIza...',
+                      note: 'Есть бесплатный тариф с лимитами (из РФ может понадобиться VPN).',
+                      steps: [
+                        '1. Откройте Google AI Studio и войдите в Google-аккаунт.',
+                        '2. Нажмите «Create API key».',
+                        '3. Выберите проект или создайте новый.',
+                        '4. Скопируйте ключ AIza... и вставьте в поле Gemini выше.',
+                      ],
+                    },
+                    {
+                      id: 'openrouter',
+                      title: 'OpenRouter (Qwen VL фото + Free текст)',
+                      url: 'https://openrouter.ai/keys',
+                      prefix: 'sk-or-v1-...',
+                      note: 'Один ключ работает без пополнения баланса для фото и бесплатного текста.',
+                      steps: [
+                        '1. Зарегистрируйтесь на openrouter.ai (Google, GitHub или email).',
+                        '2. Откройте раздел Keys в меню профиля.',
+                        '3. Нажмите «Create Key» и задайте имя (например, SiDrip).',
+                        '4. Сразу скопируйте sk-or-v1-... (показывается один раз) и вставьте выше.',
+                      ],
+                    },
+                    {
+                      id: 'mistral',
+                      title: 'Mistral Small (текст, проверка по фото)',
+                      url: 'https://console.mistral.ai/api-keys',
+                      prefix: 'строковый ключ',
+                      note: 'Бесплатный план Experiment / Free для проверки выводов по фото.',
+                      steps: [
+                        '1. Создайте аккаунт на console.mistral.ai.',
+                        '2. Выберите бесплатный план Experiment / Free.',
+                        '3. Перейдите в «API Keys» → «Create new key».',
+                        '4. Скопируйте ключ и вставьте в поле Mistral выше.',
+                      ],
+                    },
+                    {
+                      id: 'groq',
+                      title: 'Groq GPT-OSS 120B (быстрая текстовая проверка)',
+                      url: 'https://console.groq.com/keys',
+                      prefix: 'gsk_...',
+                      note: 'Бесплатный и очень быстрый тариф для перепроверки углеводов.',
+                      steps: [
+                        '1. Войдите в console.groq.com (Google, GitHub или email).',
+                        '2. Откройте «API Keys» → «Create API Key».',
+                        '3. Задайте имя (например, SiDrip) и нажмите «Submit».',
+                        '4. Скопируйте gsk_... (показывается один раз) и вставьте выше.',
+                      ],
+                    },
+                  ].map((item) => {
+                    const isOpen = openKeyGuide === item.id;
+                    return (
+                      <View key={item.id} style={styles.faqItem}>
+                        <Pressable onPress={() => setOpenKeyGuide(isOpen ? null : item.id)}>
+                          <Text maxFontSizeMultiplier={1.2} style={styles.faqQ}>
+                            {isOpen ? '▾ ' : '▸ '}{item.title}
+                          </Text>
+                        </Pressable>
+                        {isOpen && (
+                          <View style={styles.keyGuideBody}>
+                            <Text maxFontSizeMultiplier={1.2} style={styles.mutedSmall}>
+                              {item.note} Формат: {item.prefix}
+                            </Text>
+                            {item.steps.map((s) => (
+                              <Text key={s} maxFontSizeMultiplier={1.2} style={styles.keyGuideStep}>
+                                {s}
+                              </Text>
+                            ))}
+                            <Pressable
+                              style={styles.keyGuideLinkBtn}
+                              onPress={() => void Linking.openURL(item.url).catch(() => {})}
+                            >
+                              <Text maxFontSizeMultiplier={1.2} style={styles.keyGuideLinkText}>
+                                Открыть сайт
+                              </Text>
+                            </Pressable>
+                          </View>
+                        )}
+                      </View>
+                    );
+                  })}
+                </View>
+
+                {/* xDrip+ Setup Guide */}
+                <View style={styles.card}>
+                  <Text style={styles.cardTitle}>Памятка: как подключить xDrip+ к измерению</Text>
+                  {[
+                    '1. Откройте xDrip+ на этом же телефоне и убедитесь, что источник данных активен (например, Li3) и приходят свежие замеры.',
+                    '2. Меню ≡ → «Настройки» → блок «ПРОЧИЕ НАСТРОЙКИ» → выберите «Настройки интеграций с прил...».',
+                    '3. Прокрутите вниз и включите «Веб служба xDrip» (ВКЛ) — запустится локальный сервер http://127.0.0.1:17580.',
+                    '4. «Открытая веб служба» оставьте ВЫКЛ (галочка снята), если оба приложения на одном смартфоне. Если всё же включите — обязательно задайте «Secret веб-службы xDrip+».',
+                    '5. «Локальная трансляция данных» (для NightWatch) и «API службы трансляции» для SiDrip не обязательны. «Включить IoB сообщения в API» можно оставить ВКЛ.',
+                    '6. В настройках батареи Android для xDrip+ и SiDrip выберите «Без ограничений», чтобы система не усыпляла сервер в фоне.',
+                    '7. В SiDrip оставьте http://127.0.0.1:17580 и нажмите «↻ CGM» (или импортируйте JSON / ZIP / SQLite выше).',
+                  ].map((line) => (
+                    <Text key={line} style={styles.muted}>{line}</Text>
+                  ))}
+                </View>
+
+                {/* FAQ */}
+                <View style={styles.card}>
+                  <Text style={styles.cardTitle}>Частые вопросы (FAQ)</Text>
+                  {[
+                    {
+                      q: 'Почему SiDrip не видит xDrip+ (таймаут или 404)?',
+                      a: 'Проверьте путь в xDrip+: Настройки → ПРОЧИЕ НАСТРОЙКИ → Настройки интеграций с прил... → «Веб служба xDrip» (ВКЛ). В SiDrip URL должен начинаться с http:// (не https://): http://127.0.0.1:17580.',
+                    },
+                    {
+                      q: 'Нужно ли включать «Открытая веб служба» и «Secret веб-службы xDrip+»?',
+                      a: 'Нет, если xDrip+ и SiDrip стоят на одном телефоне. «Открытая веб служба» открывает доступ из сети и требует пароль. Пока галочка снята, SiDrip работает локально по 127.0.0.1:17580.',
+                    },
+                    {
+                      q: 'Обязательна ли «Локальная трансляция данных» и «API службы трансляции»?',
+                      a: 'Нет. SiDrip читает стандартную «Веб служба xDrip» (/sgv.json). Эти два переключателя нужны в основном для NightWatch/AAPS и часов, но включённые не мешают.',
+                    },
+                    {
+                      q: 'Нужен ли интернет для получения сахара?',
+                      a: 'Нет. xDrip+ и SiDrip обмениваются данными локально внутри смартфона. Интернет нужен только для ИИ.',
+                    },
+                    {
+                      q: 'Как работают фото + бесплатные текстовые ИИ?',
+                      a: 'Сначала Gemini или OpenRouter Qwen VL описывает фото. Затем этот текст автоматически проверяют OpenRouter Free, Mistral Small и Groq GPT-OSS 120B. Один ключ OpenRouter подходит сразу для Qwen VL и openrouter/free.',
+                    },
+                    {
+                      q: 'Прогноз и «Правило 15» — это мед. расчёт?',
+                      a: 'Нет. Все кривые, IOB и таймер — ориентировочные инструменты дневника самоконтроля. При сомнениях перепроверяйте сахар глюкометром.',
+                    },
+                  ].map((item, idx) => {
+                    const isOpen = openFaq === idx;
+                    return (
+                      <View key={item.q} style={styles.faqItem}>
+                        <Pressable onPress={() => setOpenFaq(isOpen ? null : idx)}>
+                          <Text style={styles.faqQ}>{isOpen ? '▾ ' : '▸ '}{item.q}</Text>
+                        </Pressable>
+                        {isOpen && <Text style={styles.faqA}>{item.a}</Text>}
+                      </View>
+                    );
+                  })}
+                </View>
+
+                {/* Danger zone: Clear SQLite */}
+                <View style={styles.card}>
+                  <Text style={styles.cardTitle}>Опасная зона</Text>
+                  <Pressable
+                    style={styles.btnDangerOutline}
+                    onPress={() =>
+                      void (async () => {
+                        await clearCgmHistory();
+                        setSnap((prev) => ({ ...prev, history: [], currentMmol: null }));
+                      })()
+                    }
+                  >
+                    <Text style={styles.btnDangerOutlineText}>Очистить историю SQLite</Text>
+                  </Pressable>
+                </View>
+              </>
+            )}
           </>
         )}
       </ScrollView>
