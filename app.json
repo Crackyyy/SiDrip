@@ -2,11 +2,12 @@
   "expo": {
     "name": "SiDrip — Дневник CGM",
     "slug": "sidrip",
-    "version": "1.0.0",
+    "version": "1.1.0",
     "orientation": "portrait",
     "userInterfaceStyle": "dark",
     "android": {
       "package": "com.sidrip.cgm",
+      "versionCode": 2,
       "permissions": [
         "android.permission.CAMERA"
       ],

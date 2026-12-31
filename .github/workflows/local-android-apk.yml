@@ -18,10 +18,10 @@ jobs:
       - name: Detect Expo project directory
         id: proj
         run: |
-          if [ -f "sidrip/package.json" ]; then
-            echo "dir=sidrip" >> "$GITHUB_OUTPUT"
-          elif [ -f "package.json" ]; then
+          if [ -f "package.json" ]; then
             echo "dir=." >> "$GITHUB_OUTPUT"
+          elif [ -f "sidrip/package.json" ]; then
+            echo "dir=sidrip" >> "$GITHUB_OUTPUT"
           else
             echo "Could not find package.json in repo root or ./sidrip" >&2
             exit 1
