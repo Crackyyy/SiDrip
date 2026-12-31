@@ -7,6 +7,9 @@
     "userInterfaceStyle": "dark",
     "android": {
       "package": "com.sidrip.cgm",
+      "permissions": [
+        "android.permission.CAMERA"
+      ],
       "adaptiveIcon": {
         "backgroundColor": "#0F172A"
       }
@@ -14,6 +17,13 @@
     "plugins": [
       "./plugins/withCleartextTraffic.js",
       "./plugins/withCgmBroadcast.js",
+      [
+        "expo-image-picker",
+        {
+          "cameraPermission": "Разрешите доступ к камере, чтобы фотографировать еду для ИИ-анализа углеводов.",
+          "photosPermission": "Разрешите доступ к галерее, чтобы выбирать фото блюд для ИИ-анализа углеводов."
+        }
+      ],
       "expo-sqlite",
       "expo-secure-store"
     ]

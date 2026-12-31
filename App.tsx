@@ -224,6 +224,7 @@ export default function App() {
   const [aiCards, setAiCards] = useState<ModelResponseCard[]>([]);
   const [aiBusy, setAiBusy] = useState(false);
   const [aiStageText, setAiStageText] = useState('');
+  const [aiError, setAiError] = useState<string | null>(null);
   const [peerBusy, setPeerBusy] = useState<Record<string, boolean>>({});
   const [dialogs, setDialogs] = useState<Record<string, ClarificationTurn[]>>({});
   const [dialogDrafts, setDialogDrafts] = useState<Record<string, string>>({});
@@ -700,6 +701,7 @@ export default function App() {
   };
 
   const handleAiAdvice = async () => {
+    setAiError(null);
     setAiBusy(true);
     setAiStageText('Опрашиваем все модели…');
     setDialogs({});
@@ -720,6 +722,7 @@ export default function App() {
 
   const handleMealText = async () => {
     if (!mealComment.trim()) return;
+    setAiError(null);
     setAiBusy(true);
     setAiStageText('Сравниваем ответы моделей…');
     setDialogs({});
@@ -740,9 +743,8 @@ export default function App() {
     }
   };
 
-  const handleMealPhoto = async () => {
-    const res = await ImagePicker.launchImageLibraryAsync({ base64: true, quality: 0.7 });
-    if (res.canceled || !res.assets?.[0]?.base64) return;
+  const runMealPhotoAnalysis = async (base64: string) => {
+    setAiError(null);
     setAiBusy(true);
     setAiStageText('Шаг 1: фото → Шаг 2: текстовые ИИ…');
     setDialogs({});
@@ -751,16 +753,53 @@ export default function App() {
     try {
       const cards = await aiClient.requestMealPhotoAll(ALL_AI_MODELS, keys, {
         currentMmol: snap.currentMmol,
-        imageBase64: res.assets[0].base64,
+        imageBase64: base64,
         comment: mealComment,
         minutesAgo: eatenAgoMin,
         params: settings,
         clarifications: [],
       });
       setAiCards(cards);
+    } catch (err) {
+      setAiError(err instanceof Error ? err.message : 'Не удалось проанализировать фото.');
     } finally {
       setAiBusy(false);
       setAiStageText('');
+    }
+  };
+
+  const handleMealCamera = async () => {
+    setAiError(null);
+    try {
+      const perm = await ImagePicker.requestCameraPermissionsAsync();
+      if (!perm.granted) {
+        setAiError('Нет доступа к камере. Разрешите камеру для SiDrip в настройках Android.');
+        return;
+      }
+      const res = await ImagePicker.launchCameraAsync({
+        mediaTypes: ['images'],
+        base64: true,
+        quality: 0.7,
+      });
+      if (res.canceled || !res.assets?.[0]?.base64) return;
+      await runMealPhotoAnalysis(res.assets[0].base64);
+    } catch (err) {
+      setAiError(err instanceof Error ? err.message : 'Не удалось открыть камеру.');
+    }
+  };
+
+  const handleMealPhoto = async () => {
+    setAiError(null);
+    try {
+      const res = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ['images'],
+        base64: true,
+        quality: 0.7,
+      });
+      if (res.canceled || !res.assets?.[0]?.base64) return;
+      await runMealPhotoAnalysis(res.assets[0].base64);
+    } catch (err) {
+      setAiError(err instanceof Error ? err.message : 'Не удалось открыть галерею.');
     }
   };
 
@@ -1985,17 +2024,29 @@ export default function App() {
                 </Pressable>
               ))}
             </View>
-            <View style={styles.row}>
-              <Pressable disabled={aiBusy || !mealComment.trim()} style={[styles.btnMealSolid, { flex: 1 }]} onPress={() => void handleMealText()}>
-                <Text style={styles.btnSolidText}>По тексту</Text>
-              </Pressable>
-              <Pressable disabled={aiBusy} style={[styles.btnSkySolid, { flex: 1 }]} onPress={() => void handleMealPhoto()}>
-                <Text style={styles.btnSolidText}>С фото</Text>
-              </Pressable>
-              <Pressable disabled={aiBusy} style={[styles.btnOutline, { flex: 0.9 }]} onPress={() => void handleAiAdvice()}>
-                <Text style={styles.btnOutlineText}>Совет</Text>
-              </Pressable>
+            <View style={{ gap: 8 }}>
+              <View style={styles.row}>
+                <Pressable disabled={aiBusy} style={[styles.btnSkySolid, { flex: 1 }]} onPress={() => void handleMealCamera()}>
+                  <Text maxFontSizeMultiplier={1.2} numberOfLines={1} adjustsFontSizeToFit style={styles.btnSolidText}>Снять фото</Text>
+                </Pressable>
+                <Pressable disabled={aiBusy} style={[styles.btnOutline, { flex: 1, borderColor: '#0284C7' }]} onPress={() => void handleMealPhoto()}>
+                  <Text maxFontSizeMultiplier={1.2} numberOfLines={1} adjustsFontSizeToFit style={[styles.btnOutlineText, { color: '#7DD3FC' }]}>Из галереи</Text>
+                </Pressable>
+              </View>
+              <View style={styles.row}>
+                <Pressable disabled={aiBusy || !mealComment.trim()} style={[styles.btnMealSolid, { flex: 1 }]} onPress={() => void handleMealText()}>
+                  <Text maxFontSizeMultiplier={1.2} numberOfLines={1} adjustsFontSizeToFit style={styles.btnSolidText}>По тексту</Text>
+                </Pressable>
+                <Pressable disabled={aiBusy} style={[styles.btnOutline, { flex: 1 }]} onPress={() => void handleAiAdvice()}>
+                  <Text maxFontSizeMultiplier={1.2} numberOfLines={1} adjustsFontSizeToFit style={styles.btnOutlineText}>Совет</Text>
+                </Pressable>
+              </View>
             </View>
+            {aiError && (
+              <View style={styles.pollErrBox}>
+                <Text style={styles.errText}>{aiError}</Text>
+              </View>
+            )}
             {aiBusy && (
               <View style={styles.thinkingRow}>
                 <ActivityIndicator color="#38BDF8" />
