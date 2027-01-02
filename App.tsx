@@ -117,6 +117,184 @@ function downsample<T>(items: T[], maxItems: number): T[] {
   return out;
 }
 
+interface AndroidErrorGuide {
+  title: string;
+  hint: string;
+  steps: string[];
+  needsSettings?: boolean;
+}
+
+function getAndroidErrorGuide(
+  rawError: string | null | undefined,
+  context: 'ai' | 'cgm' | 'general' = 'general',
+): AndroidErrorGuide {
+  const low = String(rawError ?? '').trim().toLowerCase();
+
+  if (/missing_key|ключ не указан|ключ api не добавлен/.test(low)) {
+    return {
+      title: 'Не добавлен ключ доступа к ИИ',
+      hint: 'Без ключа эта модель не может отвечать на запросы.',
+      steps: [
+        'Откройте «Настройки» → «Как получить API-ключ».',
+        'Создайте бесплатный ключ (OpenRouter подходит сразу для фото и текста).',
+        'Вставьте ключ в «Настройки» и сохраните.',
+        'Вернитесь в «ИИ-анализ» и повторите запрос.',
+      ],
+      needsSettings: true,
+    };
+  }
+
+  if (
+    /unknownhostexception|unable to resolve host|no address associated|network request failed|failed to fetch|enotfound|eai_again|не удаётся связаться|нет связи с сервером/.test(
+      low,
+    )
+  ) {
+    return {
+      title: 'Не удаётся связаться с сервером',
+      hint: 'Нет стабильного интернета или блокируется адрес сервиса.',
+      steps: [
+        'Проверьте, включён ли Wi-Fi или мобильный интернет и открываются ли сайты.',
+        'Если включён VPN — переподключите его или выберите другой сервер.',
+        'Включите и выключите режим «В самолёте» на 5–10 секунд.',
+        'Если включён «Частный DNS» в настройках Android, временно отключите его.',
+      ],
+    };
+  }
+
+  if (/http 503|high demand|unavailable|overloaded|502|504|500|перегружен/.test(low)) {
+    return {
+      title: 'Сервис ИИ временно перегружен',
+      hint: 'На стороне сервера сейчас много запросов — обычно это быстро проходит.',
+      steps: [
+        'Подождите 30–60 секунд и повторите попытку.',
+        'Если ошибка повторяется, попробуйте отправить описание текстом вместо фото.',
+        'Добавьте запасной бесплатный ключ OpenRouter, Mistral или Groq в «Настройках».',
+      ],
+      needsSettings: true,
+    };
+  }
+
+  if (/http 429|resource_exhausted|rate limit|quota|лимит/.test(low)) {
+    return {
+      title: 'Временный лимит запросов исчерпан',
+      hint: 'На бесплатном тарифе ограниченное число запросов в минуту.',
+      steps: [
+        'Подождите 1–2 минуты перед следующей попыткой.',
+        'Не отправляйте несколько фото подряд без паузы.',
+        'Добавьте ключ другого бесплатного сервиса в «Настройках».',
+      ],
+      needsSettings: true,
+    };
+  }
+
+  if (/http 401|http 403|api_key_invalid|permission_denied|неверный ключ|не принят/.test(low)) {
+    return {
+      title: 'Ключ API не принят или заблокирован',
+      hint: 'Сервер отклонил ключ либо доступ ограничен по региону.',
+      steps: [
+        'Проверьте, что ключ скопирован полностью, без пробелов и переносов строк.',
+        'Убедитесь в личном кабинете сервиса, что ключ активен.',
+        'Для Gemini проверьте, что VPN подключён к поддерживаемой стране.',
+        'Сохраните актуальный ключ в «Настройках» и повторите.',
+      ],
+      needsSettings: true,
+    };
+  }
+
+  if (/aborterror|aborted|timeout|таймаут|не успел прийти|время ожидания/.test(low)) {
+    return {
+      title: 'Ответ не успел прийти вовремя',
+      hint: 'Соединение медленное или сервер долго обрабатывает запрос.',
+      steps: [
+        'Проверьте сигнал сети или переподключите VPN.',
+        'Попробуйте отправить текст вместо большого фото.',
+        'Повторите запрос через 15–30 секунд.',
+      ],
+    };
+  }
+
+  if (
+    context === 'cgm' ||
+    /127.0.0.1:17580|xdrip|sgv.json|econnrefused|http 404|broadcast|sibiglucopro/.test(low)
+  ) {
+    return {
+      title: 'Нет связи с источником замеров',
+      hint: 'SiDrip не получил свежие данные от xDrip+ или SibiGlucoPro.',
+      steps: [
+        'Откройте xDrip+ / SibiGlucoPro и проверьте, что приходят свежие показания датчика.',
+        'Для xDrip+: ≡ → Настройки → Прочие настройки → Настройки интеграций с прил... → включите «Веб служба xDrip».',
+        'Проверьте адрес http://127.0.0.1:17580 в «Настройках» SiDrip.',
+        'В настройках батареи Android выберите «Без ограничений» для обоих приложений.',
+      ],
+      needsSettings: true,
+    };
+  }
+
+  return {
+    title: 'Не удалось выполнить запрос',
+    hint: 'Произошёл временный сбой связи или сервиса.',
+    steps: [
+      'Проверьте интернет и переподключите VPN (если используется).',
+      'Подождите 15–30 секунд и повторите действие.',
+      'Если ошибка не проходит, проверьте настройки в разделе «Настройки».',
+    ],
+    needsSettings: true,
+  };
+}
+
+const ErrorFixNotice: React.FC<{
+  rawError: string;
+  context?: 'ai' | 'cgm' | 'general';
+  onOpenSettings?: () => void;
+}> = ({ rawError, context = 'general', onOpenSettings }) => {
+  const [open, setOpen] = useState(false);
+  const guide = getAndroidErrorGuide(rawError, context);
+  return (
+    <View style={styles.errHelpBox}>
+      <View style={styles.errHelpTop}>
+        <View style={{ flex: 1, gap: 2 }}>
+          <Text maxFontSizeMultiplier={1.2} style={styles.errHelpTitle}>
+            {guide.title}
+          </Text>
+          <Text maxFontSizeMultiplier={1.2} style={styles.errHelpHint}>
+            {guide.hint}
+          </Text>
+        </View>
+        <Pressable
+          style={styles.errFixBtn}
+          onPress={() => setOpen((v) => !v)}
+          hitSlop={6}
+        >
+          <Text maxFontSizeMultiplier={1.15} style={styles.errFixBtnText}>
+            {open ? 'Скрыть ▲' : 'Как это исправить'}
+          </Text>
+        </Pressable>
+      </View>
+      {open && (
+        <View style={styles.errFixSteps}>
+          {guide.steps.map((step, idx) => (
+            <View key={idx} style={styles.errStepRow}>
+              <View style={styles.errStepNum}>
+                <Text style={styles.errStepNumText}>{idx + 1}</Text>
+              </View>
+              <Text maxFontSizeMultiplier={1.2} style={styles.errStepText}>
+                {step}
+              </Text>
+            </View>
+          ))}
+          {guide.needsSettings && onOpenSettings && (
+            <Pressable style={[styles.btnOutline, { marginTop: 4, minHeight: 40 }]} onPress={onOpenSettings}>
+              <Text style={[styles.btnOutlineText, { color: '#7DD3FC', fontSize: 11.5 }]}>
+                Открыть Настройки →
+              </Text>
+            </Pressable>
+          )}
+        </View>
+      )}
+    </View>
+  );
+};
+
 interface LineSeg {
   key: string;
   left: number;
@@ -1387,11 +1565,11 @@ export default function App() {
 
             {/* Show connection error banner on Home only when something actually fails */}
             {(settings.dataSource === 'direct_broadcast' ? broadcastStatus.lastError : snap.error) && (
-              <View style={styles.pollErrBox}>
-                <Text maxFontSizeMultiplier={1.2} style={styles.errText}>
-                  {settings.dataSource === 'direct_broadcast' ? broadcastStatus.lastError : snap.error}
-                </Text>
-              </View>
+              <ErrorFixNotice
+                rawError={settings.dataSource === 'direct_broadcast' ? broadcastStatus.lastError || '' : snap.error || ''}
+                context="cgm"
+                onOpenSettings={() => setTab('settings')}
+              />
             )}
 
             {showInsulin && (
@@ -1922,9 +2100,11 @@ export default function App() {
               </View>
             </View>
             {aiError && (
-              <View style={styles.pollErrBox}>
-                <Text style={styles.errText}>{aiError}</Text>
-              </View>
+              <ErrorFixNotice
+                rawError={aiError}
+                context="ai"
+                onOpenSettings={() => setTab('settings')}
+              />
             )}
             {aiBusy && (
               <View style={styles.thinkingRow}>
@@ -1975,7 +2155,13 @@ export default function App() {
                     {c.modality === 'vision' ? 'фото + текст' : 'только текст'}
                     {c.reviewedFromLabel ? ` · анализ ответа ${c.reviewedFromLabel}` : ''}
                   </Text>
-                  {!c.ok && c.error ? <Text style={styles.errText}>{c.error}</Text> : null}
+                  {!c.ok && c.error ? (
+                    <ErrorFixNotice
+                      rawError={c.error}
+                      context="ai"
+                      onOpenSettings={() => setTab('settings')}
+                    />
+                  ) : null}
                   {c.ok && c.modality === 'vision' && (
                     <Pressable
                       disabled={peerBusy[c.modelId]}
@@ -2011,7 +2197,13 @@ export default function App() {
                           <Text style={styles.mutedSmall}>Модель отвечает…</Text>
                         </View>
                       )}
-                      {dialogErr[c.modelId] ? <Text style={styles.errText}>{dialogErr[c.modelId]}</Text> : null}
+                      {dialogErr[c.modelId] ? (
+                        <ErrorFixNotice
+                          rawError={dialogErr[c.modelId]}
+                          context="ai"
+                          onOpenSettings={() => setTab('settings')}
+                        />
+                      ) : null}
                       <View style={styles.row}>
                         <TextInput
                           style={styles.input}
@@ -2879,9 +3071,56 @@ const styles = StyleSheet.create({
     backgroundColor: '#2B0D14',
     borderWidth: 1,
     borderColor: '#7F1D1D',
-    borderRadius: 10,
-    padding: 9,
+    borderRadius: 12,
+    padding: 10,
   },
+  errHelpBox: {
+    backgroundColor: '#231017',
+    borderWidth: 1,
+    borderColor: '#6B1F30',
+    borderRadius: 12,
+    padding: 11,
+    gap: 8,
+  },
+  errHelpTop: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  errHelpTitle: { fontFamily: FONT_MEDIUM, color: '#FEE2E2', fontSize: 12.5, fontWeight: '700', lineHeight: 17 },
+  errHelpHint: { fontFamily: FONT_SANS, color: '#FCA5A5', fontSize: 11.5, lineHeight: 16 },
+  errFixBtn: {
+    minHeight: 32,
+    paddingHorizontal: 9,
+    paddingVertical: 5,
+    borderRadius: 8,
+    backgroundColor: '#162032',
+    borderWidth: 1,
+    borderColor: '#7F1D1D',
+    alignItems: 'center',
+    justifyContent: 'center',
+    alignSelf: 'flex-start',
+  },
+  errFixBtnText: { fontFamily: FONT_MEDIUM, color: '#FECACA', fontSize: 10.5, fontWeight: '600' },
+  errFixSteps: {
+    borderTopWidth: 1,
+    borderTopColor: '#4A1824',
+    paddingTop: 9,
+    gap: 7,
+  },
+  errStepRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 8 },
+  errStepNum: {
+    width: 18,
+    height: 18,
+    borderRadius: 9,
+    backgroundColor: '#4A1824',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 1,
+  },
+  errStepNumText: { fontFamily: FONT_MONO, color: '#FECACA', fontSize: 10, fontWeight: '700' },
+  errStepText: { flex: 1, fontFamily: FONT_SANS, color: '#E2E8F0', fontSize: 12, lineHeight: 17 },
   insulinCard: {
     backgroundColor: '#111827',
     borderRadius: 16,

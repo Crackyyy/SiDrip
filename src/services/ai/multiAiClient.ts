@@ -97,21 +97,21 @@ function formatAiError(err: unknown): string {
   const raw = err instanceof Error ? err.message : String(err ?? 'Ошибка API');
   if (/MISSING_KEY/.test(raw)) return 'MISSING_KEY';
   if (/UnknownHostException|Unable to resolve host|No address associated|Network request failed|ENOTFOUND|EAI_AGAIN/i.test(raw)) {
-    return 'Нет связи с сервером (DNS/интернет). Проверьте сеть или переподключите VPN и повторите.';
+    return 'Не удаётся связаться с сервером. Проверьте интернет или VPN.';
   }
   if (/AbortError|aborted|timeout/i.test(raw)) {
-    return 'Истекло время ожидания ответа. Повторите попытку.';
+    return 'Ответ не успел прийти вовремя. Попробуйте ещё раз.';
   }
-  if (/HTTP 503|high demand|UNAVAILABLE/i.test(raw)) {
-    return 'Сервер ИИ временно перегружен (503). Повторите через минуту или добавьте ключ OpenRouter в Настройках.';
+  if (/HTTP 503|high demand|UNAVAILABLE|HTTP 502|HTTP 504|HTTP 500/i.test(raw)) {
+    return 'Сервис ИИ временно перегружен. Подождите минуту и повторите.';
   }
   if (/HTTP 429|RESOURCE_EXHAUSTED|rate limit|quota/i.test(raw)) {
-    return 'Превышен лимит запросов (429). Подождите немного или добавьте ключ OpenRouter.';
+    return 'Закончился временный лимит запросов. Подождите 1–2 минуты.';
   }
   if (/HTTP 401|HTTP 403|API_KEY_INVALID|PERMISSION_DENIED/i.test(raw)) {
-    return 'Неверный ключ API или доступ запрещён (401/403). Проверьте ключ в Настройках.';
+    return 'Ключ API не принят или доступ ограничен. Проверьте ключ в Настройках.';
   }
-  return raw.slice(0, 220);
+  return raw.replace(/\s+/g, ' ').trim().slice(0, 140);
 }
 
 async function callGeminiWithFallback(
