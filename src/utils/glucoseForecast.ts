@@ -26,6 +26,37 @@ export interface ForecastAccuracyMetrics {
   conformalQ50: number;
 }
 
+export interface ForecastPairSample {
+  anchorTs: number;
+  targetTs: number;
+  predicted: number;
+  actual: number;
+  error: number;
+  correctedPred: number;
+  correctedError: number;
+}
+
+export interface ForecastCalibration {
+  enabled: boolean;
+  applied: boolean;
+  reason: 'active' | 'disabled' | 'collecting' | 'no_gain';
+  sampleCount: number;
+  minSamples: number;
+  bias30: number;
+  gainFactor: number;
+  rawRmse30: number;
+  correctedRmse30: number;
+  rawMae30: number;
+  correctedMae30: number;
+  improvementPct: number;
+  recentPairs: ForecastPairSample[];
+}
+
+export interface AutoCorrectOptions {
+  enabled: boolean;
+  resetTs?: number | null;
+}
+
 export interface ParsedAiRise {
   riseMmol: number;
   label: string;
@@ -42,6 +73,7 @@ export interface GlucoseForecast {
   tendencyLabel: string;
   accelLabel: string;
   accuracy: ForecastAccuracyMetrics | null;
+  calibration: ForecastCalibration;
   modelLabel: string;
   points: ForecastPoint[];
   at15: ForecastPoint | null;
@@ -274,23 +306,78 @@ function quantileSorted(sorted: number[], q: number): number {
   return sorted[idx];
 }
 
-let cachedAccuracyKey = '';
-let cachedAccuracyValue: ForecastAccuracyMetrics | null = null;
+const MIN_CALIBRATION_SAMPLES = 8;
 
-function evaluateForecastAccuracy(sorted: CgmPoint[]): ForecastAccuracyMetrics | null {
+interface EvalResult {
+  accuracy: ForecastAccuracyMetrics | null;
+  calibration: ForecastCalibration;
+}
+
+let cachedEvalKey = '';
+let cachedEvalValue: EvalResult | null = null;
+
+function makeEmptyCalibration(enabled: boolean, sampleCount = 0): ForecastCalibration {
+  return {
+    enabled,
+    applied: false,
+    reason: enabled ? 'collecting' : 'disabled',
+    sampleCount,
+    minSamples: MIN_CALIBRATION_SAMPLES,
+    bias30: 0,
+    gainFactor: 1,
+    rawRmse30: 0,
+    correctedRmse30: 0,
+    rawMae30: 0,
+    correctedMae30: 0,
+    improvementPct: 0,
+    recentPairs: [],
+  };
+}
+
+function evaluateForecastAndCalibration(
+  sorted: CgmPoint[],
+  insulinEntries: InsulinEntry[],
+  isf: number,
+  diaHours: number,
+  mealEntries: MealForecastEntry[],
+  autoCorrectEnabled: boolean,
+  resetTs: number | null
+): EvalResult {
   const n = sorted.length;
-  if (n < 12) return null;
-  const cacheKey = `${n}|${sorted[0].ts}|${sorted[n - 1].ts}|${sorted[n - 1].mmol}`;
-  if (cacheKey === cachedAccuracyKey) return cachedAccuracyValue;
+  if (n < 6) {
+    return { accuracy: null, calibration: makeEmptyCalibration(autoCorrectEnabled, 0) };
+  }
+  const lastTs = sorted[n - 1].ts;
+  const cacheKey = `${n}|${sorted[0].ts}|${lastTs}|${sorted[n - 1].mmol}|${insulinEntries.length}|${mealEntries.length}|${autoCorrectEnabled ? 1 : 0}|${resetTs ?? 0}|${isf}|${diaHours}`;
+  if (cacheKey === cachedEvalKey && cachedEvalValue) return cachedEvalValue;
 
-  const endTs = sorted[n - 1].ts;
-  const cutoff = endTs - 72 * 3600 * 1000;
-  const startIdx = Math.max(3, sorted.findIndex((e) => e.ts >= cutoff));
-  const step = Math.max(1, Math.floor((n - startIdx) / 120));
-  const absErrors: number[] = [];
-  let sqSum = 0;
-  let safeCount = 0;
+  const defaultCutoff = lastTs - 72 * 3600 * 1000;
+  const cutoff = resetTs && resetTs > defaultCutoff ? resetTs : defaultCutoff;
+  const rawStartIdx = sorted.findIndex((e) => e.ts >= cutoff);
+  const startIdx = Math.max(3, rawStartIdx === -1 ? n : rawStartIdx);
+  const step = Math.max(1, Math.floor(Math.max(1, n - startIdx) / 120));
+
+  const rawAbsErrors: number[] = [];
+  const corrAbsErrors: number[] = [];
+  let rawSqSum = 0;
+  let corrSqSum = 0;
+  let rawSafeCount = 0;
+  let corrSafeCount = 0;
   let ptr = startIdx;
+
+  let sumW = 0;
+  let sumWPd2 = 0;
+  let sumWPdAd = 0;
+  let sumWResidual = 0;
+  let prevPairTs = 0;
+  const halfLifeMs = 18 * 3600 * 1000;
+  const ridgeReg = 6.0;
+  const biasShrink = 6.0;
+  let curGain = 1.0;
+  let curBias = 0.0;
+  let pairCount = 0;
+  const recentPairs: ForecastPairSample[] = [];
+  const diaMs = diaHours * 3600 * 1000;
 
   for (let i = startIdx; i < n - 1; i += step) {
     const anchor = sorted[i];
@@ -313,30 +400,127 @@ function evaluateForecastAccuracy(sorted: CgmPoint[]): ForecastAccuracyMetrics |
     const startVal = clamp(kf.level, anchor.mmol - 0.5, anchor.mmol + 0.5);
     const vel = kf.velPerMin * 38 * (1 - Math.exp(-dt / 38));
     const acc = 0.5 * (accel5 / 25) * 324 * Math.pow(1 - Math.exp(-dt / 18), 2);
-    const pred = clamp(startVal + vel + acc, 0.1, 30.0);
 
-    const err = Math.abs(cand.mmol - pred);
-    absErrors.push(err);
-    sqSum += err * err;
-    if (isClarkeZoneAB(cand.mmol, pred)) safeCount += 1;
+    const insDrop =
+      insulinEntries.length > 0 && insulinEntries.some((ins) => ins.ts < cand.ts && ins.ts + diaMs > anchor.ts)
+        ? computeInsulinDropBetween(insulinEntries, anchor.ts, cand.ts, isf, diaHours)
+        : 0;
+    const mealRise =
+      mealEntries.length > 0 && mealEntries.some((m) => m.ts < cand.ts && m.ts + Math.max(30, Math.min(300, m.durationMin || 120)) * 60000 > anchor.ts)
+        ? computeMealRiseBetween(mealEntries, anchor.ts, cand.ts)
+        : 0;
+
+    const rawPred = clamp(startVal + vel + acc + mealRise - insDrop, 0.1, 30.0);
+    const predDelta = rawPred - startVal;
+    const actualDelta = cand.mmol - startVal;
+    const rawSignedErr = cand.mmol - rawPred;
+
+    const dtScale = Math.min(1.25, dt / 30);
+    const shift = pairCount >= 4 ? clamp((curGain - 1) * predDelta + curBias * dtScale, -2.5, 2.5) : 0;
+    const corrPred = clamp(rawPred + shift, 0.1, 30.0);
+    const corrSignedErr = cand.mmol - corrPred;
+
+    rawAbsErrors.push(Math.abs(rawSignedErr));
+    rawSqSum += rawSignedErr * rawSignedErr;
+    if (isClarkeZoneAB(cand.mmol, rawPred)) rawSafeCount += 1;
+
+    corrAbsErrors.push(Math.abs(corrSignedErr));
+    corrSqSum += corrSignedErr * corrSignedErr;
+    if (isClarkeZoneAB(cand.mmol, corrPred)) corrSafeCount += 1;
+
+    recentPairs.push({
+      anchorTs: anchor.ts,
+      targetTs: cand.ts,
+      predicted: Number(rawPred.toFixed(1)),
+      actual: Number(cand.mmol.toFixed(1)),
+      error: Number(rawSignedErr.toFixed(1)),
+      correctedPred: Number(corrPred.toFixed(1)),
+      correctedError: Number(corrSignedErr.toFixed(1)),
+    });
+    if (recentPairs.length > 6) recentPairs.shift();
+
+    if (prevPairTs > 0 && anchor.ts > prevPairTs) {
+      const decay = Math.pow(0.5, (anchor.ts - prevPairTs) / halfLifeMs);
+      sumW *= decay;
+      sumWPd2 *= decay;
+      sumWPdAd *= decay;
+      sumWResidual *= decay;
+    }
+    prevPairTs = anchor.ts;
+
+    const absRaw = Math.abs(rawSignedErr);
+    const w = absRaw > 2.5 ? 2.5 / absRaw : 1.0;
+    const clippedPd = clamp(predDelta, -5.0, 5.0);
+    const clippedAd = clamp(actualDelta, -5.0, 5.0);
+
+    sumW += w;
+    sumWPd2 += w * clippedPd * clippedPd;
+    sumWPdAd += w * clippedPd * clippedAd;
+    const nextGain = clamp((sumWPdAd + ridgeReg * 1.0) / (sumWPd2 + ridgeReg), 0.65, 1.35);
+    const residualAfterGain = clamp(cand.mmol - (startVal + nextGain * predDelta), -3.5, 3.5);
+    sumWResidual += w * residualAfterGain;
+    const nextBias = clamp(sumWResidual / (sumW + biasShrink), -1.8, 1.8);
+
+    curGain = nextGain;
+    curBias = nextBias;
+    pairCount += 1;
   }
 
-  let result: ForecastAccuracyMetrics | null = null;
-  if (absErrors.length >= 10) {
-    absErrors.sort((a, b) => a - b);
-    const count = absErrors.length;
-    result = {
-      sampleCount: count,
-      rmse30: Number(Math.sqrt(sqSum / count).toFixed(2)),
-      mae30: Number((absErrors.reduce((s, e) => s + e, 0) / count).toFixed(2)),
-      zoneABPct: Math.round((safeCount / count) * 100),
-      conformalQ80: Number(quantileSorted(absErrors, 0.8).toFixed(2)),
-      conformalQ50: Number(quantileSorted(absErrors, 0.5).toFixed(2)),
+  let calibration: ForecastCalibration;
+  let accuracy: ForecastAccuracyMetrics | null = null;
+
+  if (pairCount === 0) {
+    calibration = makeEmptyCalibration(autoCorrectEnabled, 0);
+  } else {
+    const rawRmse30 = Math.sqrt(rawSqSum / pairCount);
+    const corrRmse30 = Math.sqrt(corrSqSum / pairCount);
+    const rawMae30 = rawAbsErrors.reduce((s, e) => s + e, 0) / pairCount;
+    const corrMae30 = corrAbsErrors.reduce((s, e) => s + e, 0) / pairCount;
+    const improvementPct = rawRmse30 > 0.01 ? Math.round(((rawRmse30 - corrRmse30) / rawRmse30) * 100) : 0;
+    const hasEnough = pairCount >= MIN_CALIBRATION_SAMPLES;
+    const helps = corrRmse30 <= rawRmse30 + 0.03;
+    const applied = autoCorrectEnabled && hasEnough && helps;
+    const reason: ForecastCalibration['reason'] = !autoCorrectEnabled
+      ? 'disabled'
+      : !hasEnough
+        ? 'collecting'
+        : !helps
+          ? 'no_gain'
+          : 'active';
+
+    calibration = {
+      enabled: autoCorrectEnabled,
+      applied,
+      reason,
+      sampleCount: pairCount,
+      minSamples: MIN_CALIBRATION_SAMPLES,
+      bias30: Number(curBias.toFixed(2)),
+      gainFactor: Number(curGain.toFixed(2)),
+      rawRmse30: Number(rawRmse30.toFixed(2)),
+      correctedRmse30: Number(corrRmse30.toFixed(2)),
+      rawMae30: Number(rawMae30.toFixed(2)),
+      correctedMae30: Number(corrMae30.toFixed(2)),
+      improvementPct,
+      recentPairs: recentPairs.slice().reverse(),
     };
+
+    if (pairCount >= 10) {
+      const chosenAbs = (applied ? corrAbsErrors : rawAbsErrors).slice().sort((a, b) => a - b);
+      accuracy = {
+        sampleCount: pairCount,
+        rmse30: Number((applied ? corrRmse30 : rawRmse30).toFixed(2)),
+        mae30: Number((applied ? corrMae30 : rawMae30).toFixed(2)),
+        zoneABPct: Math.round(((applied ? corrSafeCount : rawSafeCount) / pairCount) * 100),
+        conformalQ80: Number(quantileSorted(chosenAbs, 0.8).toFixed(2)),
+        conformalQ50: Number(quantileSorted(chosenAbs, 0.5).toFixed(2)),
+      };
+    }
   }
-  cachedAccuracyKey = cacheKey;
-  cachedAccuracyValue = result;
-  return result;
+
+  const out: EvalResult = { accuracy, calibration };
+  cachedEvalKey = cacheKey;
+  cachedEvalValue = out;
+  return out;
 }
 
 export function computeGlucoseForecast(
@@ -344,12 +528,15 @@ export function computeGlucoseForecast(
   targetMin: number,
   targetMax: number,
   insulin?: InsulinModelParams,
-  mealEntries: MealForecastEntry[] = []
+  mealEntries: MealForecastEntry[] = [],
+  autoCorrect?: AutoCorrectOptions
 ): GlucoseForecast {
   const sorted = [...entries].sort((a, b) => a.ts - b.ts);
   const insList = insulin?.entries ?? [];
   const isf = Math.max(0.5, Math.min(10, insulin?.sensitivityMmolPerU ?? 2.0));
   const diaHours = Math.max(2, Math.min(8, insulin?.durationHours ?? 4));
+  const autoCorrectEnabled = autoCorrect?.enabled ?? true;
+  const autoCorrectResetTs = autoCorrect?.resetTs ?? null;
 
   if (sorted.length < 2) {
     const iobNow = computeTotalIob(insList, Date.now(), diaHours);
@@ -363,6 +550,7 @@ export function computeGlucoseForecast(
       tendencyLabel: 'Нет данных',
       accelLabel: 'нужно ≥ 2 точек',
       accuracy: null,
+      calibration: makeEmptyCalibration(autoCorrectEnabled, 0),
       modelLabel: 'Kalman + LoopKit IOB',
       points: [],
       at15: null,
@@ -420,7 +608,15 @@ export function computeGlucoseForecast(
   else if (rate5 <= -0.3) { direction = 'SingleDown'; tendencyLabel = 'Снижение'; angleDeg = 58 + clamp((-rate5 - 0.3) / 0.2, 0, 1) * 20; }
   else if (rate5 <= -0.1) { direction = 'FortyFiveDown'; tendencyLabel = 'Умеренное снижение'; angleDeg = 20 + clamp((-rate5 - 0.1) / 0.2, 0, 1) * 32; }
 
-  const accuracy = evaluateForecastAccuracy(sorted);
+  const { accuracy, calibration } = evaluateForecastAndCalibration(
+    sorted,
+    insList,
+    isf,
+    diaHours,
+    mealEntries,
+    autoCorrectEnabled,
+    autoCorrectResetTs
+  );
   const iobUnits = computeTotalIob(insList, anchor.ts, diaHours);
   const insulinImpact60Mmol = Number(
     computeInsulinDropBetween(insList, anchor.ts, anchor.ts + 60 * 60000, isf, diaHours).toFixed(1)
@@ -446,7 +642,12 @@ export function computeGlucoseForecast(
     const mealRise = mealEntries.length
       ? computeMealRiseBetween(mealEntries, anchor.ts, anchor.ts + m * 60000)
       : 0;
-    const mmol = Number(clamp(smoothedAnchor + intrVel + acc + mealRise - insDrop, 0.1, 30.0).toFixed(1));
+    const rawMmol = clamp(smoothedAnchor + intrVel + acc + mealRise - insDrop, 0.1, 30.0);
+    const horizonScale = Math.min(1.25, m / 30);
+    const calibShift = calibration.applied
+      ? clamp((calibration.gainFactor - 1) * (rawMmol - smoothedAnchor) + calibration.bias30 * horizonScale, -2.5, 2.5)
+      : 0;
+    const mmol = Number(clamp(rawMmol + calibShift, 0.1, 30.0).toFixed(1));
     const extraSpread =
       (insDrop > 0 ? Math.min(1.6, insDrop * 0.25) : 0) +
       (mealRise > 0 ? Math.min(2.6, mealRise * 0.22) : 0);
@@ -501,7 +702,12 @@ export function computeGlucoseForecast(
     tendencyLabel,
     accelLabel,
     accuracy,
-    modelLabel: hasActivePhysioInWindow ? 'Kalman + LoopKit IOB' : 'Kalman + Conformal',
+    calibration,
+    modelLabel: calibration.applied
+      ? `${hasActivePhysioInWindow ? 'Kalman + LoopKit IOB' : 'Kalman + Conformal'} · автокорр.`
+      : hasActivePhysioInWindow
+        ? 'Kalman + LoopKit IOB'
+        : 'Kalman + Conformal',
     points,
     at15,
     at30,

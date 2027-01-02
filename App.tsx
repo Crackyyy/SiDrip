@@ -459,9 +459,13 @@ export default function App() {
           sensitivityMmolPerU: settings.insulinSensitivity,
           durationHours: settings.insulinDurationHours,
         },
-        mealEntries
+        mealEntries,
+        {
+          enabled: settings.autoCorrectForecast,
+          resetTs: settings.autoCorrectResetTs || null,
+        }
       ),
-    [snap.history, insulinEntries, mealEntries, settings.targetMinMmol, settings.targetMaxMmol, settings.insulinSensitivity, settings.insulinDurationHours]
+    [snap.history, insulinEntries, mealEntries, settings.targetMinMmol, settings.targetMaxMmol, settings.insulinSensitivity, settings.insulinDurationHours, settings.autoCorrectForecast, settings.autoCorrectResetTs]
   );
 
   const clinicalStats = useMemo(() => {
@@ -1230,27 +1234,23 @@ export default function App() {
       <ExpoStatusBar style="light" />
       <View style={[styles.topBar, dyn.topBar]}>
         <View style={styles.topBrandWrap}>
-          <View style={styles.brandDot} />
           <Text maxFontSizeMultiplier={1.25} style={styles.brand}>SiDrip</Text>
-          <Text maxFontSizeMultiplier={1.2} style={styles.brandSub}>Дневник CGM</Text>
+          <Text maxFontSizeMultiplier={1.15} style={styles.brandSub}>
+            {bgPaused ? '· пауза' : snap.error ? '· нет связи' : `· ${settings.pollIntervalSec}с`}
+          </Text>
         </View>
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-          <Pressable
-            disabled={refreshing}
-            style={[styles.statusChip, { paddingHorizontal: 10, paddingVertical: 5 }]}
-            onPress={() => void refresh()}
-          >
-            {refreshing ? (
-              <ActivityIndicator size="small" color="#38BDF8" />
-            ) : (
-              <Text maxFontSizeMultiplier={1.2} style={[styles.statusChipText, { color: '#7DD3FC', fontWeight: '700' }]}>↻ CGM</Text>
-            )}
-          </Pressable>
-          <View style={styles.statusChip}>
-            <View style={[styles.statusDot, { backgroundColor: bgPaused ? '#94A3B8' : snap.error ? '#F87171' : '#34D399' }]} />
-            <Text maxFontSizeMultiplier={1.2} style={styles.statusChipText}>{bgPaused ? 'Пауза' : `${settings.pollIntervalSec}с`}</Text>
-          </View>
-        </View>
+        <Pressable
+          disabled={refreshing}
+          style={styles.topRefreshBtn}
+          onPress={() => void refresh()}
+          hitSlop={6}
+        >
+          {refreshing ? (
+            <ActivityIndicator size="small" color="#38BDF8" />
+          ) : (
+            <Text maxFontSizeMultiplier={1.2} style={styles.topRefreshText}>↻ Обновить</Text>
+          )}
+        </Pressable>
       </View>
 
       <ScrollView contentContainerStyle={dyn.container} showsVerticalScrollIndicator={false}>
@@ -1334,24 +1334,8 @@ export default function App() {
                 </View>
 
                 <View style={styles.actionsGrid}>
-                  <Pressable
-                    style={[
-                      styles.actionBtn,
-                      dyn.actionBtn,
-                      showInsulin || forecast.iobUnits > 0.04 ? styles.actionBtnInsulinActive : styles.actionBtnInsulin,
-                    ]}
-                    onPress={() => { setShowInsulin((v) => !v); setShowMeal(false); setShowManual(false); }}
-                  >
-                    <Text
-                      maxFontSizeMultiplier={1.2}
-                      numberOfLines={1}
-                      style={[
-                        styles.actionBtnText,
-                        { color: showInsulin || forecast.iobUnits > 0.04 ? '#FFFFFF' : '#C4B5FD' },
-                      ]}
-                    >
-                      Инсулин{forecast.iobUnits > 0.04 ? ` · ${forecast.iobUnits.toFixed(1)}` : ''}
-                    </Text>
+                  <Pressable style={[styles.actionBtn, dyn.actionBtn, styles.actionBtnSky]} onPress={() => setTab('ai')}>
+                    <Text maxFontSizeMultiplier={1.2} numberOfLines={1} style={styles.actionBtnSkyText}>Оценить еду</Text>
                   </Pressable>
                   <Pressable
                     style={[
@@ -1373,13 +1357,29 @@ export default function App() {
                     </Text>
                   </Pressable>
                   <Pressable
+                    style={[
+                      styles.actionBtn,
+                      dyn.actionBtn,
+                      showInsulin || forecast.iobUnits > 0.04 ? styles.actionBtnInsulinActive : styles.actionBtnInsulin,
+                    ]}
+                    onPress={() => { setShowInsulin((v) => !v); setShowMeal(false); setShowManual(false); }}
+                  >
+                    <Text
+                      maxFontSizeMultiplier={1.2}
+                      numberOfLines={1}
+                      style={[
+                        styles.actionBtnText,
+                        { color: showInsulin || forecast.iobUnits > 0.04 ? '#FFFFFF' : '#C4B5FD' },
+                      ]}
+                    >
+                      Инсулин{forecast.iobUnits > 0.04 ? ` · ${forecast.iobUnits.toFixed(1)}` : ''}
+                    </Text>
+                  </Pressable>
+                  <Pressable
                     style={[styles.actionBtn, dyn.actionBtn, showManual ? styles.actionBtnOutlineActive : styles.actionBtnOutline]}
                     onPress={() => { setShowManual((v) => !v); setShowInsulin(false); setShowMeal(false); }}
                   >
                     <Text maxFontSizeMultiplier={1.2} numberOfLines={1} style={styles.actionBtnOutlineText}>+ Замер</Text>
-                  </Pressable>
-                  <Pressable style={[styles.actionBtn, dyn.actionBtn, styles.actionBtnSky]} onPress={() => setTab('ai')}>
-                    <Text maxFontSizeMultiplier={1.2} numberOfLines={1} style={styles.actionBtnSkyText}>Оценить еду</Text>
                   </Pressable>
                 </View>
               </View>
@@ -1801,6 +1801,9 @@ export default function App() {
                       {forecast.accuracy
                         ? ` · RMSE₃₀ ${forecast.accuracy.rmse30.toFixed(2)} · A+B ${forecast.accuracy.zoneABPct}%`
                         : ''}
+                      {forecast.calibration.applied
+                        ? ` · ${forecast.calibration.bias30 >= 0 ? '+' : ''}${forecast.calibration.bias30.toFixed(2)} (k=${forecast.calibration.gainFactor.toFixed(2)})`
+                        : ''}
                     </Text>
                   </View>
 
@@ -1902,20 +1905,18 @@ export default function App() {
                 </Pressable>
               ))}
             </View>
-            <View style={{ gap: 8 }}>
+            <View style={{ gap: 9 }}>
+              <Pressable disabled={aiBusy} style={[styles.btnSkySolid, { minHeight: 50 }]} onPress={() => void handleMealCamera()}>
+                <Text maxFontSizeMultiplier={1.2} numberOfLines={1} style={[styles.btnSolidText, { fontSize: 14 }]}>Снять фото блюда</Text>
+              </Pressable>
               <View style={styles.row}>
-                <Pressable disabled={aiBusy} style={[styles.btnSkySolid, { flex: 1 }]} onPress={() => void handleMealCamera()}>
-                  <Text maxFontSizeMultiplier={1.2} numberOfLines={1} adjustsFontSizeToFit style={styles.btnSolidText}>Снять фото</Text>
+                <Pressable disabled={aiBusy} style={[styles.btnOutline, { flex: 1, minHeight: 46 }]} onPress={() => void handleMealPhoto()}>
+                  <Text maxFontSizeMultiplier={1.2} numberOfLines={1} adjustsFontSizeToFit style={styles.btnOutlineText}>Галерея</Text>
                 </Pressable>
-                <Pressable disabled={aiBusy} style={[styles.btnOutline, { flex: 1, borderColor: '#0284C7' }]} onPress={() => void handleMealPhoto()}>
-                  <Text maxFontSizeMultiplier={1.2} numberOfLines={1} adjustsFontSizeToFit style={[styles.btnOutlineText, { color: '#7DD3FC' }]}>Из галереи</Text>
+                <Pressable disabled={aiBusy || !mealComment.trim()} style={[styles.btnOutline, { flex: 1, minHeight: 46, borderColor: mealComment.trim() ? '#D97706' : '#233147', opacity: mealComment.trim() ? 1 : 0.6 }]} onPress={() => void handleMealText()}>
+                  <Text maxFontSizeMultiplier={1.2} numberOfLines={1} adjustsFontSizeToFit style={[styles.btnOutlineText, { color: mealComment.trim() ? '#FCD34D' : '#94A3B8' }]}>По тексту</Text>
                 </Pressable>
-              </View>
-              <View style={styles.row}>
-                <Pressable disabled={aiBusy || !mealComment.trim()} style={[styles.btnMealSolid, { flex: 1 }]} onPress={() => void handleMealText()}>
-                  <Text maxFontSizeMultiplier={1.2} numberOfLines={1} adjustsFontSizeToFit style={styles.btnSolidText}>По тексту</Text>
-                </Pressable>
-                <Pressable disabled={aiBusy} style={[styles.btnOutline, { flex: 1 }]} onPress={() => void handleAiAdvice()}>
+                <Pressable disabled={aiBusy} style={[styles.btnOutline, { flex: 1, minHeight: 46 }]} onPress={() => void handleAiAdvice()}>
                   <Text maxFontSizeMultiplier={1.2} numberOfLines={1} adjustsFontSizeToFit style={styles.btnOutlineText}>Совет</Text>
                 </Pressable>
               </View>
@@ -1945,7 +1946,7 @@ export default function App() {
                 ))}
               </View>
             )}
-            {aiCards.map((c) => {
+            {aiCards.filter((c) => c.error !== 'MISSING_KEY').map((c) => {
               const historyTurns = dialogs[c.modelId] ?? [];
               let detectedRise = null;
               for (let i = historyTurns.length - 1; i >= 0; i--) {
@@ -1967,7 +1968,7 @@ export default function App() {
                   <View style={styles.cardHeaderRow}>
                     <Text style={styles.cardTitle}>{c.label}</Text>
                     <Text style={[styles.monoSmall, { color: c.ok ? '#34D399' : '#F87171' }]}>
-                      {c.ok ? 'OK' : 'Ошибка'}
+                      {c.ok ? '● Готово' : 'Ошибка'}
                     </Text>
                   </View>
                   <Text style={styles.mutedSmall}>
@@ -2072,6 +2073,19 @@ export default function App() {
                 </View>
               );
             })}
+            {aiCards.some((c) => c.error === 'MISSING_KEY') && (
+              <View style={styles.unconfiguredBox}>
+                <Text style={styles.unconfiguredTitle}>
+                  Не подключены ключи: {aiCards.filter((c) => c.error === 'MISSING_KEY').map((c) => c.label).join(', ')}
+                </Text>
+                <Text style={styles.mutedSmall}>
+                  Чтобы эти модели отвечали, добавьте бесплатный API-ключ (OpenRouter, Mistral или Groq) в разделе «Настройки».
+                </Text>
+                <Pressable style={[styles.btnOutline, { marginTop: 4, minHeight: 44 }]} onPress={() => setTab('settings')}>
+                  <Text style={[styles.btnOutlineText, { color: '#7DD3FC' }]}>Открыть Настройки →</Text>
+                </Pressable>
+              </View>
+            )}
           </View>
         )}
 
@@ -2203,7 +2217,7 @@ export default function App() {
                   {showAdvanced ? '▾ ' : '▸ '}Расширенные настройки
                 </Text>
                 <Text maxFontSizeMultiplier={1.15} style={styles.mutedSmall}>
-                  ATTD/AGP, автовыгрузка за месяц, импорт, ISF/DIA, памятки, FAQ и очистка базы
+                  ATTD/AGP, автовыгрузка, автокоррекция прогноза, импорт, ISF/DIA, памятки, FAQ и база
                 </Text>
               </View>
             </Pressable>
@@ -2497,6 +2511,84 @@ export default function App() {
                   </View>
                 )}
 
+                {/* Auto-correction of forecast (predicted vs actual) */}
+                <View style={styles.card}>
+                  <Text maxFontSizeMultiplier={1.2} style={styles.cardTitle}>Автокоррекция прогноза</Text>
+                  <Text maxFontSizeMultiplier={1.15} style={styles.mutedSmall}>
+                    Сравнивает предсказанное значение (+30 мин) с фактическим замером CGM и подстраивает сдвиг и коэффициент тренда, только если это уменьшает ошибку. Дозы инсулина не автоматизируются.
+                  </Text>
+                  <Pressable
+                    style={[styles.btnOutline, { borderColor: settings.autoCorrectForecast ? '#0284C7' : '#334155' }]}
+                    onPress={() => {
+                      const next: AppSettings = { ...settings, autoCorrectForecast: !settings.autoCorrectForecast };
+                      setSettings(next);
+                      void saveAppSettings(next);
+                    }}
+                  >
+                    <Text maxFontSizeMultiplier={1.2} style={[styles.btnOutlineText, settings.autoCorrectForecast && { color: '#38BDF8' }]}>
+                      {settings.autoCorrectForecast ? 'Автокоррекция: ВКЛ' : 'Автокоррекция: ВЫКЛ'}
+                    </Text>
+                  </Pressable>
+                  <View style={styles.kpiRow}>
+                    <View style={styles.kpiTile}>
+                      <Text maxFontSizeMultiplier={1.1} style={styles.kpiLabel}>Сдвиг</Text>
+                      <Text maxFontSizeMultiplier={1.15} adjustsFontSizeToFit numberOfLines={1} style={styles.kpiVal}>
+                        {forecast.calibration.bias30 >= 0 ? '+' : ''}{forecast.calibration.bias30.toFixed(2)}
+                      </Text>
+                    </View>
+                    <View style={styles.kpiTile}>
+                      <Text maxFontSizeMultiplier={1.1} style={styles.kpiLabel}>Коэфф.</Text>
+                      <Text maxFontSizeMultiplier={1.15} adjustsFontSizeToFit numberOfLines={1} style={styles.kpiVal}>
+                        {forecast.calibration.gainFactor.toFixed(2)}
+                      </Text>
+                    </View>
+                    <View style={styles.kpiTile}>
+                      <Text maxFontSizeMultiplier={1.1} style={styles.kpiLabel}>Пар</Text>
+                      <Text maxFontSizeMultiplier={1.15} adjustsFontSizeToFit numberOfLines={1} style={styles.kpiVal}>
+                        {forecast.calibration.sampleCount}
+                      </Text>
+                    </View>
+                    <View style={styles.kpiTile}>
+                      <Text maxFontSizeMultiplier={1.1} style={styles.kpiLabel}>Эффект</Text>
+                      <Text maxFontSizeMultiplier={1.15} adjustsFontSizeToFit numberOfLines={1} style={[styles.kpiVal, { color: forecast.calibration.improvementPct > 0 ? '#34D399' : '#E2E8F0' }]}>
+                        {forecast.calibration.sampleCount >= forecast.calibration.minSamples
+                          ? `${forecast.calibration.improvementPct >= 0 ? '+' : ''}${forecast.calibration.improvementPct}%`
+                          : '—'}
+                      </Text>
+                    </View>
+                  </View>
+                  <Text maxFontSizeMultiplier={1.15} style={styles.monoSmall}>
+                    {forecast.calibration.reason === 'active'
+                      ? `Активна · RMSE₃₀: ${forecast.calibration.rawRmse30.toFixed(2)} → ${forecast.calibration.correctedRmse30.toFixed(2)}`
+                      : forecast.calibration.reason === 'disabled'
+                        ? 'Выключена пользователем'
+                        : forecast.calibration.reason === 'no_gain'
+                          ? `Пауза (без выигрыша: ${forecast.calibration.rawRmse30.toFixed(2)} vs ${forecast.calibration.correctedRmse30.toFixed(2)})`
+                          : `Сбор пар: ${forecast.calibration.sampleCount}/${forecast.calibration.minSamples}`}
+                  </Text>
+                  {forecast.calibration.recentPairs.slice(0, 4).map((p) => (
+                    <View key={p.targetTs} style={styles.listRow}>
+                      <Text style={styles.monoSmall}>{fmtTime(p.targetTs)}</Text>
+                      <Text style={styles.monoSmall}>
+                        {p.predicted.toFixed(1)}→{p.actual.toFixed(1)} ({p.error >= 0 ? '+' : ''}{p.error.toFixed(1)})
+                      </Text>
+                      <Text style={[styles.monoSmall, { color: Math.abs(p.correctedError) <= Math.abs(p.error) ? '#34D399' : '#FBBF24' }]}>
+                        корр {p.correctedPred.toFixed(1)}
+                      </Text>
+                    </View>
+                  ))}
+                  <Pressable
+                    style={styles.btnOutline}
+                    onPress={() => {
+                      const next: AppSettings = { ...settings, autoCorrectResetTs: Date.now() };
+                      setSettings(next);
+                      void saveAppSettings(next);
+                    }}
+                  >
+                    <Text maxFontSizeMultiplier={1.15} style={styles.btnOutlineText}>Сбросить калибровку</Text>
+                  </Pressable>
+                </View>
+
                 {/* Insulin Model Params */}
                 <View style={styles.card}>
                   <Text style={styles.cardTitle}>Ориентир для модели инсулина</Text>
@@ -2734,7 +2826,7 @@ export default function App() {
 const topInset = Platform.OS === 'android' ? Math.max(StatusBar.currentHeight ?? 28, 28) + 4 : 8;
 
 const styles = StyleSheet.create({
-  safe: { flex: 1, backgroundColor: '#0B0F17', paddingTop: topInset },
+  safe: { flex: 1, backgroundColor: '#070B12', paddingTop: topInset },
   topBar: {
     flexDirection: 'row',
     justifyContent: 'space-between',
@@ -2742,46 +2834,45 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     paddingVertical: 11,
     borderBottomWidth: 1,
-    borderBottomColor: '#1E293B',
-    backgroundColor: '#0B0F17',
+    borderBottomColor: '#1B2638',
+    backgroundColor: '#070B12',
   },
-  topBrandWrap: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  brandDot: { width: 8, height: 8, borderRadius: 4, backgroundColor: '#38BDF8' },
-  brand: { fontFamily: FONT_MEDIUM, color: '#F8FAFC', fontSize: 17, fontWeight: '700', letterSpacing: -0.2 },
-  brandSub: { fontFamily: FONT_SANS, color: '#64748B', fontSize: 12 },
-  statusChip: {
-    flexDirection: 'row',
+  topBrandWrap: { flexDirection: 'row', alignItems: 'baseline', gap: 6 },
+  brand: { fontFamily: FONT_MEDIUM, color: '#F8FAFC', fontSize: 19, fontWeight: '700', letterSpacing: -0.3 },
+  brandSub: { fontFamily: FONT_MONO, fontVariant: ['tabular-nums'], color: '#7C8EA6', fontSize: 11.5 },
+  topRefreshBtn: {
+    minHeight: 38,
+    minWidth: 96,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 11,
+    backgroundColor: '#121D2E',
+    borderWidth: 1,
+    borderColor: '#23344F',
     alignItems: 'center',
-    gap: 5,
-    paddingHorizontal: 9,
-    paddingVertical: 4,
-    borderRadius: 999,
-    backgroundColor: '#111827',
-    borderWidth: 1,
-    borderColor: '#1E293B',
+    justifyContent: 'center',
   },
-  statusDot: { width: 6, height: 6, borderRadius: 3 },
-  statusChipText: { fontFamily: FONT_MONO, fontVariant: ['tabular-nums'], color: '#CBD5E1', fontSize: 11 },
+  topRefreshText: { fontFamily: FONT_MEDIUM, color: '#7DD3FC', fontSize: 12, fontWeight: '700' },
 
-  container: { padding: 14, gap: 12, paddingBottom: 28 },
+  container: { padding: 14, gap: 14, paddingBottom: 32 },
   card: {
-    backgroundColor: '#111827',
-    borderRadius: 16,
-    padding: 15,
-    gap: 11,
+    backgroundColor: '#0F1622',
+    borderRadius: 20,
+    padding: 16,
+    gap: 12,
     borderWidth: 1,
-    borderColor: '#1E293B',
+    borderColor: '#1B2638',
   },
   pollCard: {
-    backgroundColor: '#111827',
-    borderRadius: 16,
+    backgroundColor: '#0F1622',
+    borderRadius: 18,
     padding: 14,
     gap: 8,
     borderWidth: 1,
-    borderColor: '#1E293B',
+    borderColor: '#1B2638',
   },
   pollTop: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 },
-  pollTitle: { fontFamily: FONT_MEDIUM, color: '#F8FAFC', fontSize: 13, fontWeight: '600' },
+  pollTitle: { fontFamily: FONT_MEDIUM, color: '#F8FAFC', fontSize: 13.5, fontWeight: '600' },
   pollUrl: { fontFamily: FONT_MONO, color: '#64748B', fontSize: 11 },
   pollOkText: { fontFamily: FONT_SANS, color: '#34D399', fontSize: 11.5 },
   pollErrBox: {
@@ -2822,37 +2913,38 @@ const styles = StyleSheet.create({
   bigVal: {
     fontFamily: FONT_MONO,
     fontVariant: ['tabular-nums'],
-    fontSize: 48,
+    fontSize: 52,
     fontWeight: '700',
-    letterSpacing: -1.5,
+    letterSpacing: -1.8,
     includeFontPadding: false,
   },
-  unit: { fontFamily: FONT_SANS, color: '#94A3B8', fontSize: 13 },
-  heroFooter: { borderTopWidth: 1, borderTopColor: '#1E293B', paddingTop: 11, gap: 10 },
+  unit: { fontFamily: FONT_SANS, color: '#A3B1C6', fontSize: 13.5 },
+  heroFooter: { borderTopWidth: 1, borderTopColor: '#1B2638', paddingTop: 12, gap: 11 },
   heroStatusRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  heroStatusText: { fontFamily: FONT_MEDIUM, fontSize: 12.5, fontWeight: '600' },
+  heroStatusText: { fontFamily: FONT_MEDIUM, fontSize: 13, fontWeight: '600' },
 
-  actionsGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 7 },
+  actionsGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   actionBtn: {
     flexGrow: 1,
-    minWidth: '22%',
-    paddingVertical: 9,
-    paddingHorizontal: 10,
-    borderRadius: 9,
+    minWidth: '46%',
+    minHeight: 46,
+    paddingVertical: 11,
+    paddingHorizontal: 12,
+    borderRadius: 12,
     alignItems: 'center',
     justifyContent: 'center',
     borderWidth: 1,
   },
-  actionBtnText: { fontFamily: FONT_MEDIUM, fontSize: 12, fontWeight: '600' },
-  actionBtnInsulin: { borderColor: '#4C1D95', backgroundColor: '#18132B' },
+  actionBtnText: { fontFamily: FONT_MEDIUM, fontSize: 13, fontWeight: '600' },
+  actionBtnInsulin: { borderColor: '#2E234E', backgroundColor: '#161629' },
   actionBtnInsulinActive: { borderColor: '#7C3AED', backgroundColor: '#6D28D9' },
-  actionBtnMeal: { borderColor: '#78350F', backgroundColor: '#21180B' },
+  actionBtnMeal: { borderColor: '#3A2C16', backgroundColor: '#1B1813' },
   actionBtnMealActive: { borderColor: '#F59E0B', backgroundColor: '#D97706' },
-  actionBtnOutline: { borderColor: '#334155', backgroundColor: '#0F172A' },
+  actionBtnOutline: { borderColor: '#24344D', backgroundColor: '#131C2B' },
   actionBtnOutlineActive: { borderColor: '#64748B', backgroundColor: '#1E293B' },
-  actionBtnOutlineText: { fontFamily: FONT_MEDIUM, fontSize: 12, color: '#E2E8F0', fontWeight: '500' },
+  actionBtnOutlineText: { fontFamily: FONT_MEDIUM, fontSize: 13, color: '#E2E8F0', fontWeight: '600' },
   actionBtnSky: { borderColor: '#0284C7', backgroundColor: '#0284C7' },
-  actionBtnSkyText: { fontFamily: FONT_MEDIUM, fontSize: 12, color: '#FFFFFF', fontWeight: '600' },
+  actionBtnSkyText: { fontFamily: FONT_MEDIUM, fontSize: 13, color: '#FFFFFF', fontWeight: '700' },
 
   btnRefreshLight: {
     backgroundColor: '#F1F5F9',
@@ -2913,42 +3005,42 @@ const styles = StyleSheet.create({
 
   segBar: {
     flexDirection: 'row',
-    backgroundColor: '#0B0F17',
-    borderRadius: 9,
+    backgroundColor: '#090E18',
+    borderRadius: 11,
     padding: 3,
     gap: 3,
     borderWidth: 1,
-    borderColor: '#1E293B',
+    borderColor: '#1B2638',
   },
-  segItem: { flex: 1, paddingVertical: 6.5, borderRadius: 6, alignItems: 'center' },
+  segItem: { flex: 1, minHeight: 38, justifyContent: 'center', paddingVertical: 7, borderRadius: 8, alignItems: 'center' },
   segItemActiveViolet: { backgroundColor: '#5B21B6' },
   segItemActiveAmber: { backgroundColor: '#B45309' },
-  segText: { fontFamily: FONT_MEDIUM, color: '#94A3B8', fontSize: 11.5 },
+  segText: { fontFamily: FONT_MEDIUM, color: '#94A3B8', fontSize: 12 },
   segTextActive: { color: '#FFFFFF', fontWeight: '600' },
 
   chartControls: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 },
   windowSeg: {
     flexDirection: 'row',
-    backgroundColor: '#0B0F17',
-    borderRadius: 8,
+    backgroundColor: '#090E18',
+    borderRadius: 9,
     padding: 2,
     borderWidth: 1,
-    borderColor: '#1E293B',
+    borderColor: '#1B2638',
   },
-  windowBtn: { paddingHorizontal: 8, paddingVertical: 4.5, borderRadius: 6 },
-  windowBtnActive: { backgroundColor: '#1E293B' },
-  windowBtnText: { fontFamily: FONT_MONO, color: '#64748B', fontSize: 11 },
+  windowBtn: { paddingHorizontal: 9, paddingVertical: 6, borderRadius: 7 },
+  windowBtnActive: { backgroundColor: '#1B2638' },
+  windowBtnText: { fontFamily: FONT_MONO, color: '#7C8EA6', fontSize: 11 },
   windowBtnTextActive: { color: '#F8FAFC', fontWeight: '700' },
   ctrlChip: {
-    paddingHorizontal: 9,
-    paddingVertical: 5,
-    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 9,
     borderWidth: 1,
-    borderColor: '#1E293B',
-    backgroundColor: '#0B0F17',
+    borderColor: '#1B2638',
+    backgroundColor: '#090E18',
   },
-  ctrlChipSky: { borderColor: '#0284C7', backgroundColor: '#082334' },
-  ctrlChipText: { fontFamily: FONT_MEDIUM, color: '#94A3B8', fontSize: 11 },
+  ctrlChipSky: { borderColor: '#0284C7', backgroundColor: '#0A2538' },
+  ctrlChipText: { fontFamily: FONT_MEDIUM, color: '#A3B1C6', fontSize: 11 },
 
   chartOuter: { flexDirection: 'row', alignItems: 'stretch' },
   yAxis: { position: 'relative' },
@@ -2959,14 +3051,14 @@ const styles = StyleSheet.create({
     fontFamily: FONT_MONO,
     fontVariant: ['tabular-nums'],
     fontSize: 9.5,
-    color: '#64748B',
+    color: '#7C8EA6',
   },
   chartCanvas: {
     flex: 1,
-    backgroundColor: '#0B0F17',
-    borderRadius: 10,
+    backgroundColor: '#090E18',
+    borderRadius: 12,
     borderWidth: 1,
-    borderColor: '#1E293B',
+    borderColor: '#1B2638',
     position: 'relative',
     overflow: 'hidden',
   },
@@ -3016,74 +3108,75 @@ const styles = StyleSheet.create({
   milestoneCard: {
     flex: 1,
     minWidth: '28%',
-    backgroundColor: '#0B0F17',
-    borderRadius: 10,
+    backgroundColor: '#090E18',
+    borderRadius: 12,
     borderWidth: 1,
-    borderColor: '#1E293B',
-    padding: 9,
+    borderColor: '#1B2638',
+    padding: 10,
     gap: 2,
   },
-  milestoneLabel: { fontFamily: FONT_SANS, color: '#64748B', fontSize: 10 },
-  milestoneVal: { fontFamily: FONT_MONO, fontVariant: ['tabular-nums'], color: '#F8FAFC', fontSize: 15, fontWeight: '700' },
-  milestoneUnit: { fontFamily: FONT_SANS, color: '#64748B', fontSize: 9.5, fontWeight: '400' },
-  milestoneRange: { fontFamily: FONT_MONO, fontVariant: ['tabular-nums'], color: '#64748B', fontSize: 10 },
+  milestoneLabel: { fontFamily: FONT_SANS, color: '#7C8EA6', fontSize: 10.5 },
+  milestoneVal: { fontFamily: FONT_MONO, fontVariant: ['tabular-nums'], color: '#F8FAFC', fontSize: 15.5, fontWeight: '700' },
+  milestoneUnit: { fontFamily: FONT_SANS, color: '#7C8EA6', fontSize: 9.5, fontWeight: '400' },
+  milestoneRange: { fontFamily: FONT_MONO, fontVariant: ['tabular-nums'], color: '#7C8EA6', fontSize: 10 },
 
-  tirBar: { flexDirection: 'row', height: 11, borderRadius: 6, overflow: 'hidden', backgroundColor: '#0B0F17', gap: 1 },
+  tirBar: { flexDirection: 'row', height: 11, borderRadius: 6, overflow: 'hidden', backgroundColor: '#090E18', gap: 1 },
   tirSeg: { height: '100%' },
   tirGrid: { flexDirection: 'row', justifyContent: 'space-between', gap: 4 },
   tirCell: { flex: 1, alignItems: 'center', gap: 2 },
   tirLabelRow: { flexDirection: 'row', alignItems: 'center', gap: 3 },
   tirDot: { width: 6, height: 6, borderRadius: 3 },
-  tirLbl: { fontFamily: FONT_SANS, color: '#94A3B8', fontSize: 9.5 },
+  tirLbl: { fontFamily: FONT_SANS, color: '#A3B1C6', fontSize: 9.5 },
   tirVal: { fontFamily: FONT_MONO, fontVariant: ['tabular-nums'], color: '#F8FAFC', fontSize: 12.5, fontWeight: '700' },
-  tirGoal: { fontFamily: FONT_MONO, color: '#64748B', fontSize: 9 },
+  tirGoal: { fontFamily: FONT_MONO, color: '#7C8EA6', fontSize: 9 },
 
-  kpiRow: { flexDirection: 'row', gap: 7, paddingTop: 4 },
+  kpiRow: { flexDirection: 'row', gap: 8, paddingTop: 4 },
   kpiTile: {
     flex: 1,
-    backgroundColor: '#0B0F17',
-    borderRadius: 10,
+    backgroundColor: '#090E18',
+    borderRadius: 12,
     borderWidth: 1,
-    borderColor: '#1E293B',
-    paddingVertical: 9,
+    borderColor: '#1B2638',
+    paddingVertical: 10,
     paddingHorizontal: 6,
     alignItems: 'center',
     gap: 2,
   },
-  kpiLabel: { fontFamily: FONT_SANS, color: '#64748B', fontSize: 10 },
-  kpiVal: { fontFamily: FONT_MONO, fontVariant: ['tabular-nums'], color: '#F8FAFC', fontSize: 14, fontWeight: '700' },
+  kpiLabel: { fontFamily: FONT_SANS, color: '#7C8EA6', fontSize: 10.5 },
+  kpiVal: { fontFamily: FONT_MONO, fontVariant: ['tabular-nums'], color: '#F8FAFC', fontSize: 14.5, fontWeight: '700' },
 
   agpOuter: { flexDirection: 'row' },
   agpCanvas: {
     flex: 1,
-    backgroundColor: '#0B0F17',
-    borderRadius: 10,
+    backgroundColor: '#090E18',
+    borderRadius: 12,
     borderWidth: 1,
-    borderColor: '#1E293B',
+    borderColor: '#1B2638',
     position: 'relative',
     overflow: 'hidden',
   },
   agpLabelsRow: { flexDirection: 'row', marginTop: -5 },
-  agpLbl: { flex: 1, textAlign: 'center', fontFamily: FONT_MONO, color: '#64748B', fontSize: 9 },
+  agpLbl: { flex: 1, textAlign: 'center', fontFamily: FONT_MONO, color: '#7C8EA6', fontSize: 9 },
   agpLegend: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   legendItem: { flexDirection: 'row', alignItems: 'center', gap: 5 },
   legendSwatch: { width: 12, borderRadius: 2 },
-  legendText: { fontFamily: FONT_SANS, color: '#94A3B8', fontSize: 10.5 },
+  legendText: { fontFamily: FONT_SANS, color: '#A3B1C6', fontSize: 10.5 },
 
   row: { flexDirection: 'row', gap: 8, alignItems: 'center' },
   insVal: { fontFamily: FONT_MONO, fontVariant: ['tabular-nums'], color: '#C4B5FD', fontSize: 12.5, fontWeight: '700' },
   mealVal: { fontFamily: FONT_MONO, fontVariant: ['tabular-nums'], color: '#FCD34D', fontSize: 12.5, fontWeight: '700' },
   input: {
     flex: 1,
-    backgroundColor: '#0B0F17',
+    minHeight: 46,
+    backgroundColor: '#090E18',
     color: '#F8FAFC',
     fontFamily: FONT_SANS,
     borderWidth: 1,
-    borderColor: '#1E293B',
-    borderRadius: 9,
-    paddingHorizontal: 11,
-    paddingVertical: 9.5,
-    fontSize: 13.5,
+    borderColor: '#1B2638',
+    borderRadius: 11,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    fontSize: 14,
   },
   listRow: {
     flexDirection: 'row',
@@ -3095,8 +3188,17 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   histVal: { fontFamily: FONT_MONO, fontVariant: ['tabular-nums'], fontSize: 13, fontWeight: '700' },
-  aiCard: { backgroundColor: '#0B0F17', borderRadius: 12, padding: 12, gap: 7, borderWidth: 1, borderColor: '#1E293B' },
-  dialogWrap: { marginTop: 6, paddingTop: 8, borderTopWidth: 1, borderTopColor: '#1E293B', gap: 7 },
+  aiCard: { backgroundColor: '#090E18', borderRadius: 14, padding: 13, gap: 8, borderWidth: 1, borderColor: '#1B2638' },
+  unconfiguredBox: {
+    backgroundColor: '#090E18',
+    borderRadius: 14,
+    padding: 13,
+    gap: 6,
+    borderWidth: 1,
+    borderColor: '#1B2638',
+  },
+  unconfiguredTitle: { fontFamily: FONT_MEDIUM, color: '#CBD5E1', fontSize: 12.5, fontWeight: '600' },
+  dialogWrap: { marginTop: 6, paddingTop: 9, borderTopWidth: 1, borderTopColor: '#1B2638', gap: 8 },
   thinkingRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 4 },
   aiRiseBox: { marginTop: 4, padding: 10, borderRadius: 10, backgroundColor: '#1A140B', borderWidth: 1, borderColor: '#78350F', gap: 8 },
   aiRiseTitle: { fontFamily: FONT_MEDIUM, color: '#FCD34D', fontSize: 12, fontWeight: '600' },
@@ -3136,12 +3238,12 @@ const styles = StyleSheet.create({
   tabBar: {
     flexDirection: 'row',
     borderTopWidth: 1,
-    borderTopColor: '#1E293B',
-    backgroundColor: '#0B0F17',
-    paddingBottom: Platform.OS === 'ios' ? 8 : 4,
+    borderTopColor: '#1B2638',
+    backgroundColor: '#070B12',
+    paddingBottom: Platform.OS === 'ios' ? 8 : 6,
   },
-  tabBtn: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingVertical: 12, position: 'relative' },
-  tabIndicator: { position: 'absolute', top: 0, left: '22%', right: '22%', height: 2, backgroundColor: '#38BDF8', borderBottomLeftRadius: 2, borderBottomRightRadius: 2 },
-  tabText: { fontFamily: FONT_MEDIUM, color: '#64748B', fontSize: 12, fontWeight: '600' },
+  tabBtn: { flex: 1, minHeight: 52, alignItems: 'center', justifyContent: 'center', paddingVertical: 12, position: 'relative' },
+  tabIndicator: { position: 'absolute', top: 0, left: '22%', right: '22%', height: 2.5, backgroundColor: '#38BDF8', borderBottomLeftRadius: 2, borderBottomRightRadius: 2 },
+  tabText: { fontFamily: FONT_MEDIUM, color: '#7C8EA6', fontSize: 12.5, fontWeight: '600' },
   tabActive: { color: '#38BDF8' },
 });

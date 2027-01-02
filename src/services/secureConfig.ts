@@ -22,6 +22,8 @@ export interface AppSettings {
   autoMonthlyExportDay: number;
   lastAutoExportMonth: string;
   lastAutoExportPath: string;
+  autoCorrectForecast: boolean;
+  autoCorrectResetTs: number;
 }
 
 const KEYS = {
@@ -45,6 +47,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   autoMonthlyExportDay: 1,
   lastAutoExportMonth: '',
   lastAutoExportPath: '',
+  autoCorrectForecast: true,
+  autoCorrectResetTs: 0,
 };
 
 export async function loadApiKeys(): Promise<ApiKeysMap> {
@@ -89,6 +93,8 @@ export async function loadAppSettings(): Promise<AppSettings> {
       autoMonthlyExportDay: Math.max(1, Math.min(28, Math.round(Number(p.autoMonthlyExportDay) || DEFAULT_SETTINGS.autoMonthlyExportDay))),
       lastAutoExportMonth: typeof p.lastAutoExportMonth === 'string' && /^\d{4}-\d{2}$/.test(p.lastAutoExportMonth) ? p.lastAutoExportMonth : '',
       lastAutoExportPath: typeof p.lastAutoExportPath === 'string' ? p.lastAutoExportPath : '',
+      autoCorrectForecast: typeof p.autoCorrectForecast === 'boolean' ? p.autoCorrectForecast : DEFAULT_SETTINGS.autoCorrectForecast,
+      autoCorrectResetTs: Number.isFinite(Number(p.autoCorrectResetTs)) && Number(p.autoCorrectResetTs) > 0 ? Number(p.autoCorrectResetTs) : 0,
     };
   } catch {
     return DEFAULT_SETTINGS;

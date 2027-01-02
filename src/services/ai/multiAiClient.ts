@@ -70,9 +70,83 @@ function parseJson(raw: string): { summary?: string; carbsGrams?: number; xeEsti
   }
 }
 
+const GEMINI_FALLBACK_MODELS = ['gemini-3.5-flash', 'gemini-3.1-flash-lite'];
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function isRetryableStatus(status: number): boolean {
+  return status === 503 || status === 429 || status === 500 || status === 502 || status === 504 || status === 404;
+}
+
+function extractApiErrMsg(status: number, rawBody: string): string {
+  try {
+    const parsed = JSON.parse(rawBody) as { error?: { message?: string } };
+    const msg = parsed?.error?.message;
+    if (typeof msg === 'string' && msg.trim()) {
+      return `HTTP ${status}: ${msg.trim().slice(0, 180)}`;
+    }
+  } catch {
+    // plain text fallback
+  }
+  return `HTTP ${status}: ${rawBody.replace(/\s+/g, ' ').trim().slice(0, 140)}`;
+}
+
+function formatAiError(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err ?? 'Ошибка API');
+  if (/MISSING_KEY/.test(raw)) return 'MISSING_KEY';
+  if (/UnknownHostException|Unable to resolve host|No address associated|Network request failed|ENOTFOUND|EAI_AGAIN/i.test(raw)) {
+    return 'Нет связи с сервером (DNS/интернет). Проверьте сеть или переподключите VPN и повторите.';
+  }
+  if (/AbortError|aborted|timeout/i.test(raw)) {
+    return 'Истекло время ожидания ответа. Повторите попытку.';
+  }
+  if (/HTTP 503|high demand|UNAVAILABLE/i.test(raw)) {
+    return 'Сервер ИИ временно перегружен (503). Повторите через минуту или добавьте ключ OpenRouter в Настройках.';
+  }
+  if (/HTTP 429|RESOURCE_EXHAUSTED|rate limit|quota/i.test(raw)) {
+    return 'Превышен лимит запросов (429). Подождите немного или добавьте ключ OpenRouter.';
+  }
+  if (/HTTP 401|HTTP 403|API_KEY_INVALID|PERMISSION_DENIED/i.test(raw)) {
+    return 'Неверный ключ API или доступ запрещён (401/403). Проверьте ключ в Настройках.';
+  }
+  return raw.slice(0, 220);
+}
+
+async function callGeminiWithFallback(
+  primaryModel: string,
+  apiKey: string,
+  bodyObj: Record<string, unknown>,
+  signal: AbortSignal
+): Promise<Record<string, unknown>> {
+  const candidates = [primaryModel, ...GEMINI_FALLBACK_MODELS.filter((m) => m !== primaryModel)];
+  let lastErr: Error = new Error('Не удалось связаться с Gemini.');
+  for (let i = 0; i < candidates.length; i++) {
+    const modelName = candidates[i];
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelName)}:generateContent`;
+    const res = await fetch(url, {
+      method: 'POST',
+      signal,
+      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
+      body: JSON.stringify(bodyObj),
+    });
+    if (res.ok) {
+      return (await res.json()) as Record<string, unknown>;
+    }
+    const text = await res.text().catch(() => '');
+    lastErr = new Error(extractApiErrMsg(res.status, text));
+    if (!isRetryableStatus(res.status) || i === candidates.length - 1) {
+      throw lastErr;
+    }
+    await sleep(650);
+  }
+  throw lastErr;
+}
+
 export class MultiAiClient {
   private readonly timeoutMs: number;
-  constructor(timeoutMs = 28_000) { this.timeoutMs = timeoutMs; }
+  constructor(timeoutMs = 32_000) { this.timeoutMs = timeoutMs; }
 
   private async invoke(
     model: VisionModelConfig,
@@ -105,20 +179,18 @@ export class MultiAiClient {
       if (model.provider === 'gemini') {
         const parts: Array<Record<string, unknown>> = [{ text: prompt }];
         if (cleanB64) parts.unshift({ inline_data: { mime_type: 'image/jpeg', data: cleanB64 } });
-        const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model.model)}:generateContent`;
-        const res = await fetch(url, {
-          method: 'POST',
-          signal: controller.signal,
-          headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
-          body: JSON.stringify({
+        const json = await callGeminiWithFallback(
+          model.model,
+          apiKey,
+          {
             system_instruction: { parts: [{ text: SYSTEM_RULES }] },
             contents: [{ role: 'user', parts }],
             generationConfig: { responseMimeType: 'application/json' },
-          }),
-        });
-        if (!res.ok) throw new Error(`HTTP ${res.status}: ${(await res.text().catch(() => '')).slice(0, 180)}`);
-        const json = await res.json();
-        rawText = (json.candidates?.[0]?.content?.parts ?? []).map((p: { text?: string }) => p.text ?? '').join('');
+          },
+          controller.signal
+        );
+        const candidates = (json.candidates ?? []) as Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+        rawText = (candidates[0]?.content?.parts ?? []).map((p) => p.text ?? '').join('');
       } else {
         const endpoint = getOpenAiEndpoint(model.provider);
         const content = cleanB64
@@ -136,7 +208,7 @@ export class MultiAiClient {
             messages: [{ role: 'system', content: SYSTEM_RULES }, { role: 'user', content }],
           }),
         });
-        if (!res.ok) throw new Error(`HTTP ${res.status}: ${(await res.text().catch(() => '')).slice(0, 180)}`);
+        if (!res.ok) throw new Error(extractApiErrMsg(res.status, await res.text().catch(() => '')));
         const json = await res.json();
         rawText = json.choices?.[0]?.message?.content ?? '';
       }
@@ -180,7 +252,7 @@ export class MultiAiClient {
         reviewedFromLabel,
         ok: false,
         summary: '',
-        error: err instanceof Error ? err.message : 'Ошибка API',
+        error: formatAiError(err),
       };
     } finally {
       clearTimeout(timer);
@@ -308,20 +380,18 @@ export class MultiAiClient {
             parts: [{ text: `Контекст CGM: ${ctx.currentMmol ?? 'нет'} ммоль/л, тренд: ${ctx.direction}. ${ctx.userMessage}` }],
           },
         ];
-        const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model.model)}:generateContent`;
-        const res = await fetch(url, {
-          method: 'POST',
-          signal: controller.signal,
-          headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
-          body: JSON.stringify({
+        const json = await callGeminiWithFallback(
+          model.model,
+          apiKey,
+          {
             system_instruction: { parts: [{ text: SYSTEM_RULES }] },
             contents,
-          }),
-        });
-        if (!res.ok) throw new Error(`HTTP ${res.status}: ${(await res.text().catch(() => '')).slice(0, 180)}`);
-        const json = await res.json();
+          },
+          controller.signal
+        );
+        const candidates = (json.candidates ?? []) as Array<{ content?: { parts?: Array<{ text?: string }> } }>;
         const text = stripMarkdownStars(
-          (json.candidates?.[0]?.content?.parts ?? []).map((p: { text?: string }) => p.text ?? '').join('')
+          (candidates[0]?.content?.parts ?? []).map((p) => p.text ?? '').join('')
         );
         if (!text) throw new Error('Пустой ответ модели.');
         return text;
@@ -341,11 +411,13 @@ export class MultiAiClient {
           ],
         }),
       });
-      if (!res.ok) throw new Error(`HTTP ${res.status}: ${(await res.text().catch(() => '')).slice(0, 180)}`);
+      if (!res.ok) throw new Error(extractApiErrMsg(res.status, await res.text().catch(() => '')));
       const json = await res.json();
       const text = stripMarkdownStars(String(json.choices?.[0]?.message?.content ?? ''));
       if (!text) throw new Error('Пустой ответ провайдера.');
       return text;
+    } catch (err) {
+      throw new Error(formatAiError(err));
     } finally {
       clearTimeout(timer);
     }

@@ -84,7 +84,7 @@ export const XdripVectorDial: React.FC<Props> = ({ forecast }) => {
             </View>
           )}
         </View>
-        <View style={[styles.pivot, { backgroundColor: '#0B0F17', borderColor: color }]} />
+        <View style={[styles.pivot, { backgroundColor: '#070B12', borderColor: color }]} />
       </View>
 
       <View style={styles.info}>
